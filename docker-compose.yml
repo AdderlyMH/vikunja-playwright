@@ -1,0 +1,30 @@
+# Local and CI Vikunja for the Playwright suite.
+# Upgrading: change the tag AND the digest together, then run `npm run spec:fetch`.
+name: vikunja-e2e
+
+services:
+  vikunja:
+    image: vikunja/vikunja:2.8.0@sha256:35d937baf3b5d5803bed6b9e11d007448b7b536df9e4346dc35551e1072636c3
+    # Throwaway test container only: fresh named volumes are root-owned and the image runs as
+    # uid 1000, so it cannot write to /app/vikunja/files and crash-loops. Never use this in production.
+    user: '0:0'
+    # Loopback only, because the testing token enables DB-wipe routes.
+    ports:
+      - '127.0.0.1:${VIKUNJA_PORT:-3456}:3456'
+    environment:
+      VIKUNJA_SERVICE_PUBLICURL: 'http://localhost:${VIKUNJA_PORT:-3456}/'
+      VIKUNJA_SERVICE_SECRET: '${VIKUNJA_SERVICE_SECRET:?set VIKUNJA_SERVICE_SECRET in .env}'
+      VIKUNJA_SERVICE_TESTINGTOKEN: '${VIKUNJA_TESTING_TOKEN:?set VIKUNJA_TESTING_TOKEN in .env}'
+      VIKUNJA_SERVICE_ENABLEREGISTRATION: 'true'
+      VIKUNJA_MAILER_ENABLED: 'false'
+      VIKUNJA_RATELIMIT_ENABLED: 'false'
+    # Named volumes only, no host bind mounts. The container runs as root (user: '0:0') because the
+    # image's uid 1000 can't write to fresh root-owned named volumes.
+    volumes:
+      - vikunja-db:/db
+      - vikunja-files:/app/vikunja/files
+    restart: unless-stopped
+
+volumes:
+  vikunja-db: {}
+  vikunja-files: {}

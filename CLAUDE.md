@@ -1,0 +1,115 @@
+# vikunja-playwright
+
+Playwright + TypeScript end-to-end suite for [Vikunja](https://vikunja.io), run against a pinned local
+container. Developed on Windows 11 (WebStorm, Docker Desktop). CI runs on Linux. **No tests exist yet.**
+Future specs go under `tests/`.
+
+## Commands
+
+| Command              | What it does                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| `npm ci`             | Install. `prepare` sets `core.hooksPath=.githooks`.                                      |
+| `npm run stack:up`   | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops). |
+| `npm run stack:down` | Stop the stack (data kept).                                                              |
+| `npm run reset`      | Wipe all data via `DELETE /api/v2/test/all`.                                             |
+| `npm run reset:hard` | `docker compose down -v`, then `stack:up`. Also wipes uploaded files.                    |
+| `npm run spec:fetch` | Save the container's own spec to `openapi/vikunja-<version>.json`.                       |
+| `npm run lint`       | ESLint, zero warnings allowed.                                                           |
+| `npm run typecheck`  | `tsc` (strict, no emit).                                                                 |
+| `npm run format`     | Prettier write.                                                                          |
+| `npm test`           | `playwright test --pass-with-no-tests`. Needs the stack up, because global setup runs.   |
+
+First run: copy `.env.example` to `.env` and fill both secrets with
+`node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+
+## Stack
+
+- Image: `vikunja/vikunja:2.8.0`, pinned by digest in `docker-compose.yml`. When you upgrade, change the
+  tag **and** the digest together, then run `npm run spec:fetch` and review the API diff.
+- The port is bound to `127.0.0.1` only, because the testing token enables DB-wipe routes. Never expose
+  it beyond loopback.
+- SQLite and files live in named volumes (`vikunja-db`, `vikunja-files`). Never bind-mount host paths.
+  The container runs as root (`user: '0:0'`), because the image's uid 1000 can't write to fresh
+  root-owned named volumes. This override is for the throwaway test container only.
+- `VIKUNJA_SERVICE_SECRET` is fixed in `.env` so JWTs survive restarts. Changing `.env` requires
+  `docker compose up -d --force-recreate`.
+
+## Data reset rules
+
+- Call `resetData()` (`src/support/vikunja-admin.ts`) **only in global setup**
+  (`src/setup/global-setup.ts`). Never call it per test or in fixtures. Parallel workers share one
+  Vikunja instance, so a reset wipes other workers' data mid-run.
+- Tests isolate themselves by creating their own uniquely named users and projects through the API.
+- The reset route compares the raw `Authorization` header with the token. It sends no `Bearer` prefix.
+- Never edit the DB by hand. Use `reset:hard` when uploaded files must go too.
+
+## API
+
+- Seed and arrange through **v2** (`/api/v2`, OpenAPI 3.1, REST: `POST` creates, `PUT` replaces, `PATCH`
+  partially updates).
+- Auth schemes: `JWTKeyAuth` (bearer JWT from `POST /api/v2/login`) or `APITokenAuth` (bearer API
+  token with a `tk_` prefix, from `POST /api/v2/tokens`). The spec's scheme descriptions still say
+  `/api/v1/login` and `/api/v1/tokens`. They are out of date, because v2 has both paths.
+- Reset routes (v2, used by `resetData()`): `DELETE /api/v2/test/all` and
+  `PUT /api/v2/test/{table}?truncate=true|false`. Both take the raw testing token in `Authorization`.
+  v2 replaces a table with `PUT`, where v1 uses `PATCH`.
+- Task labels: `GET`/`POST /tasks/{task}/labels`, `PUT /tasks/{task}/labels/bulk` (replace all),
+  `DELETE /tasks/{task}/labels/{label}`.
+- v1 is used only by the `waitForVikunja()` fallback to `/api/v1/info`. v1 uses PUT for create and
+  POST for update. Do not copy that.
+- Source of truth: `openapi/vikunja-2.8.0.json` (from `spec:fetch`), **not** try.vikunja.io, which runs
+  unreleased `main`.
+
+## Selectors
+
+- Use `getByRole` and `getByLabel` first, then stable ids (`#username`, `#password`, `#loginform`),
+  then visible text.
+- `testIdAttribute` is deliberately unset. Do not depend on `data-cy` or `data-testid` (see Known
+  unknowns #4).
+
+## Code rules
+
+- Config: import `env` from `src/config/env.ts` (Zod-validated). Reading `process.env` anywhere else is
+  a lint error.
+- TypeScript is strict, including `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`,
+  `erasableSyntaxOnly` and `verbatimModuleSyntax`. Relative imports use the `.ts` extension so Node 24
+  can run `scripts/*.ts` directly. Avoid enums, namespaces and parameter properties, which are not
+  erasable. `exactOptionalPropertyTypes` currently works with Playwright's types. If it ever conflicts,
+  remove it and record the exact error here.
+- Cross-platform: helpers and hooks are Node only (`.mjs`, or `.ts` via Node 24 type stripping). Do not
+  write bash or PowerShell scripts. Use `path.join` and `process.execPath`, and spawn without a shell.
+- Line endings are LF everywhere (`.gitattributes`, `.editorconfig`, Prettier `endOfLine: lf`).
+
+## Hooks
+
+- `.claude/hooks/guard-secrets.mjs` (PreToolUse) blocks Read/Edit/Write of `.env*` (except
+  `.env.example`), `*.pem`, `*.key` and SSH keys. It also blocks shell commands that reference `.env`,
+  and any written content or command containing token patterns or values copied from `.env`. **Never
+  read `.env`.** Use `.env.example` to learn the variable names.
+- `.claude/hooks/lint-on-edit.mjs` (PostToolUse) runs Prettier and `eslint --fix` on the edited file.
+  Remaining errors come back to Claude to fix.
+- `.githooks/pre-commit` (via `pre-commit.mjs`) blocks secret files and secrets in staged lines, then
+  runs ESLint and a Prettier check on staged files.
+- Shared patterns: `scripts/lib/secret-patterns.mjs`.
+
+## CI
+
+`.github/workflows/ci.yml` (ubuntu): `npm ci`, then lint, typecheck, generate secrets
+(`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets), `docker compose up -d`,
+wait, reset. It has no Playwright step yet and no Claude action.
+
+## Known unknowns
+
+Resolved items keep their numbers, so references elsewhere (for example "Known unknowns #4") stay valid.
+
+1. **Resolved (2026-12-03):** `openapi/vikunja-2.8.0.json` was fetched from the pinned container (`info.version` `v2.8.0`) and replaces the try.vikunja.io copy.
+2. **Resolved (2026-12-03):** `DELETE /api/v1/test/all` resets data on 2.8.0.
+3. **Open:** whether `reset` also deletes uploaded files under `/app/vikunja/files`. Use `reset:hard` when that matters.
+4. **Resolved (2026-12-03):** the login page has no `data-cy` or `data-testid` attributes. Other pages are unchecked, so keep using role, label and id selectors.
+5. **Resolved (2026-12-03):** `GET /api/v2/health` exists on 2.8.0 and `stack:up` works. Whether the image has curl or wget is now #11.
+6. **Open:** whether `VIKUNJA_RATELIMIT_NOAUTHLIMIT` (default 10, "cannot be disabled") applies with `RATELIMIT_ENABLED=false`. Watch for 429s on parallel logins.
+7. **Resolved (2026-12-03):** `resetData()` already uses v2 (`DELETE /api/v2/test/all`), so the v1 deprecation in Vikunja's docs (deprecated in 3.0, removed in 4.0) no longer affects it.
+8. **Resolved (2026-12-03):** the pinned image pulls with its digest.
+9. **Resolved:** the 2.8.0 image (uid 1000) crash-loops on fresh root-owned named volumes, so the test container runs as `user: '0:0'`. Recheck when the image tag changes.
+10. **Resolved (2026-12-03):** `DELETE /api/v2/test/all` with the raw testing token in `Authorization` returned 200 on the 2.8.0 container (`npm run reset`). `PUT /api/v2/test/{table}` is documented but not yet called.
+11. **Resolved (2026-12-03):** the image has no `sh`, so there is no `curl`, `wget` or shell-based healthcheck. `scripts/wait-for-vikunja.ts` (HTTP wait plus the container crash-loop check) stays the readiness check.
