@@ -8,9 +8,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: env.isCI,
   retries: env.isCI ? 2 : 0,
-  reporter: env.isCI
-    ? [['github'], ['html', { open: 'never' }]]
-    : [['list'], ['html', { open: 'never' }]],
+  // On CI a test that only passes on retry fails the run; its first-retry trace is in the artifact.
+  failOnFlakyTests: env.isCI,
+  reporter: env.isCI ? [['github'], ['html', { open: 'never' }]] : [['list']],
   globalSetup: './src/setup/global-setup.ts',
   use: {
     baseURL: env.baseUrl,

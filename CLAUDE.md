@@ -135,9 +135,24 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
 
 ## CI
 
-`.github/workflows/ci.yml` (ubuntu): `npm ci`, then lint, typecheck, generate secrets
-(`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets), `docker compose up -d`,
-wait, reset. It has no Playwright step yet and no Claude action.
+`.github/workflows/ci.yml` (ubuntu, job `stack`, 15-minute timeout, one run per branch with
+`cancel-in-progress`, `permissions: contents: read`):
+
+1. `npm ci`, lint, typecheck, format:check.
+2. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
+3. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
+4. `npm run test:api`. Global setup resets the data. No Playwright browsers are installed, because the
+   `api` project needs none. Install them only when a browser project joins CI.
+5. Always uploads `playwright-report/` and `test-results/` as artifact
+   `playwright-<run_id>-<attempt>` (kept 7 days). On failure it prints `docker compose logs` for both
+   services.
+
+On CI, Playwright uses the `github` and `html` reporters, retries twice and sets `failOnFlakyTests`, so a
+test that only passes on retry fails the run. Locally it uses `list` only.
+
+Actions are pinned by full commit SHA with the version in a comment. To update one, take the commit of
+the new release tag from the action's repository and change the SHA and the comment together. There is
+no Claude action.
 
 ## Known unknowns
 
