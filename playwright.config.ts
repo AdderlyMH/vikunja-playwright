@@ -17,5 +17,18 @@ export default defineConfig({
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    // API only: APIRequestContext, no browser. The baseURL needs its trailing slash so relative
+    // paths keep the /api/v2 prefix.
+    {
+      name: 'api',
+      testMatch: 'api/**/*.spec.ts',
+      use: { baseURL: env.apiV2BaseUrl },
+    },
+    {
+      name: 'chromium',
+      testIgnore: 'api/**',
+      use: { ...devices['Desktop Chrome'] },
+    },
+  ],
 });

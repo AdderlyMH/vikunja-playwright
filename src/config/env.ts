@@ -34,6 +34,8 @@ function parseEnv() {
     baseUrl,
     apiV1Url: `${baseUrl}/api/v1`,
     apiV2Url: `${baseUrl}/api/v2`,
+    /** apiV2Url with a trailing slash, for Playwright's baseURL (relative paths keep the /api/v2 prefix). */
+    apiV2BaseUrl: `${baseUrl}/api/v2/`,
     testingToken: result.data.VIKUNJA_TESTING_TOKEN,
     isCI: result.data.CI,
   });
