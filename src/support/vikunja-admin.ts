@@ -10,6 +10,8 @@ const execFileAsync = promisify(execFile);
 
 /** Compose's container name for the `vikunja` service in project `vikunja-e2e`. */
 export const VIKUNJA_CONTAINER = 'vikunja-e2e-vikunja-1';
+/** Compose's container name for the PostgreSQL `db` service. */
+export const DB_CONTAINER = 'vikunja-e2e-db-1';
 
 export class VikunjaAdminError extends Error {
   override name = 'VikunjaAdminError';
@@ -54,30 +56,40 @@ export async function resetData(env: Env): Promise<void> {
 }
 
 export interface WaitOptions {
-  /** Container to watch for crash loops. Omit it to use only the HTTP wait. */
-  container?: string;
+  /** Containers to watch for crash loops or a failing healthcheck. Omit to use only the HTTP wait. */
+  containers?: readonly string[];
 }
 
 type ContainerState =
   { kind: 'unavailable' } | { kind: 'ok' } | { kind: 'failed'; summary: string };
 
-/** Runs docker inspect without a shell. Any failure (no docker, daemon down, no such container) is 'unavailable'. */
+const INSPECT_FORMAT =
+  '{{.State.Status}} {{.State.Restarting}} {{.State.ExitCode}} ' +
+  '{{if .State.Health}}{{.State.Health.Status}}{{end}}';
+
+/**
+ * Runs docker inspect without a shell. Any failure (no docker, daemon down, no such container) is
+ * 'unavailable'. A container whose healthcheck reports "unhealthy" counts as failed.
+ */
 async function inspectContainer(container: string): Promise<ContainerState> {
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync(
-      'docker',
-      ['inspect', '-f', '{{.State.Status}} {{.State.Restarting}} {{.State.ExitCode}}', container],
-      { timeout: 10_000, windowsHide: true },
-    ));
+    ({ stdout } = await execFileAsync('docker', ['inspect', '-f', INSPECT_FORMAT, container], {
+      timeout: 10_000,
+      windowsHide: true,
+    }));
   } catch {
     return { kind: 'unavailable' };
   }
-  const [status = '', restarting = '', exitCode = ''] = stdout.trim().split(' ');
-  if (restarting === 'true' || ['restarting', 'exited', 'dead'].includes(status)) {
+  const [status = '', restarting = '', exitCode = '', health = ''] = stdout.trim().split(' ');
+  if (
+    restarting === 'true' ||
+    ['restarting', 'exited', 'dead'].includes(status) ||
+    health === 'unhealthy'
+  ) {
     return {
       kind: 'failed',
-      summary: `status=${status} restarting=${restarting} exitCode=${exitCode}`,
+      summary: `status=${status} restarting=${restarting} exitCode=${exitCode} health=${health || 'none'}`,
     };
   }
   return { kind: 'ok' };
@@ -98,8 +110,8 @@ async function containerLogs(container: string): Promise<string> {
 
 /**
  * Polls the health endpoints until Vikunja answers, or the timeout expires.
- * With options.container set, it also fails fast when that container is restarting or has exited.
- * If docker is unavailable it skips that check and keeps the plain HTTP wait.
+ * With options.containers set, it also fails fast when one of them is restarting, has exited or is
+ * unhealthy. If docker is unavailable it skips that check and keeps the plain HTTP wait.
  */
 export async function waitForVikunja(
   env: Env,
@@ -109,10 +121,10 @@ export async function waitForVikunja(
   const candidates = [`${env.apiV2Url}/health`, `${env.apiV1Url}/info`];
   const deadline = Date.now() + timeoutMs;
   let lastProblem = 'no attempt made';
-  let container = options.container;
+  let containers = options.containers ?? [];
 
   while (Date.now() < deadline) {
-    if (container !== undefined) {
+    for (const container of containers) {
       const state = await inspectContainer(container);
       if (state.kind === 'failed') {
         const logs = await containerLogs(container);
@@ -120,7 +132,10 @@ export async function waitForVikunja(
           `Container ${container} is not running (${state.summary}). Last 30 log lines:\n${logs}`,
         );
       }
-      if (state.kind === 'unavailable') container = undefined; // skip the docker check from now on
+      if (state.kind === 'unavailable') {
+        containers = []; // skip the docker check from now on
+        break;
+      }
     }
     for (const url of candidates) {
       try {

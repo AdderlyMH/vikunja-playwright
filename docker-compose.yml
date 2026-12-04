@@ -3,11 +3,37 @@
 name: vikunja-e2e
 
 services:
+  # PostgreSQL instead of the default SQLite: SQLite allows one writer at a time and Vikunja then
+  # answers 500 "database is locked" under parallel tests (docs/findings.md F-009, F-011).
+  db:
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    environment:
+      POSTGRES_USER: vikunja
+      POSTGRES_DB: vikunja
+      # Applied only when the volume is first initialised. After changing it: docker compose down -v.
+      POSTGRES_PASSWORD: '${VIKUNJA_DB_PASSWORD:?set VIKUNJA_DB_PASSWORD in .env}'
+    # Postgres 18+ keeps PGDATA under /var/lib/postgresql/18/docker; mount the parent.
+    volumes:
+      - vikunja-pg:/var/lib/postgresql
+    healthcheck:
+      # -h localhost (TCP): during first init the temporary server listens only on the socket,
+      # so the check cannot report healthy too early.
+      test: ['CMD-SHELL', 'pg_isready -h localhost -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+    # No ports: the database is reachable only from the compose network, as host "db".
+
   vikunja:
     image: vikunja/vikunja:2.8.0@sha256:35d937baf3b5d5803bed6b9e11d007448b7b536df9e4346dc35551e1072636c3
-    # Throwaway test container only: fresh named volumes are root-owned and the image runs as
-    # uid 1000, so it cannot write to /app/vikunja/files and crash-loops. Never use this in production.
+    # Throwaway test container only: the fresh vikunja-files volume is root-owned and the image runs
+    # as uid 1000, so it cannot write to /app/vikunja/files and crash-loops. Never use this in production.
     user: '0:0'
+    depends_on:
+      db:
+        condition: service_healthy
     # Loopback only, because the testing token enables DB-wipe routes.
     ports:
       - '127.0.0.1:${VIKUNJA_PORT:-3456}:3456'
@@ -18,13 +44,23 @@ services:
       VIKUNJA_SERVICE_ENABLEREGISTRATION: 'true'
       VIKUNJA_MAILER_ENABLED: 'false'
       VIKUNJA_RATELIMIT_ENABLED: 'false'
-    # Named volumes only, no host bind mounts. The container runs as root (user: '0:0') because the
-    # image's uid 1000 can't write to fresh root-owned named volumes.
+      # The unauthenticated limit (register/login) still applies with RATELIMIT_ENABLED=false:
+      # default 10 per 60 s per IP (CLAUDE.md Known unknowns #6). Parallel API runs need far more.
+      # Test container only.
+      VIKUNJA_RATELIMIT_NOAUTHLIMIT: '1000'
+      VIKUNJA_DATABASE_TYPE: postgres
+      VIKUNJA_DATABASE_HOST: db
+      VIKUNJA_DATABASE_USER: vikunja
+      VIKUNJA_DATABASE_DATABASE: vikunja
+      VIKUNJA_DATABASE_PASSWORD: '${VIKUNJA_DB_PASSWORD:?set VIKUNJA_DB_PASSWORD in .env}'
+      VIKUNJA_DATABASE_SSLMODE: disable
+      # Stay below Postgres' default max_connections=100 (Vikunja's default pool is also 100).
+      VIKUNJA_DATABASE_MAXOPENCONNECTIONS: '50'
+    # Named volumes only, no host bind mounts.
     volumes:
-      - vikunja-db:/db
       - vikunja-files:/app/vikunja/files
     restart: unless-stopped
 
 volumes:
-  vikunja-db: {}
   vikunja-files: {}
+  vikunja-pg: {}

@@ -12,6 +12,7 @@ if (!githubEnv) {
 const values = {
   VIKUNJA_SERVICE_SECRET: randomBytes(32).toString('hex'),
   VIKUNJA_TESTING_TOKEN: randomBytes(32).toString('hex'),
+  VIKUNJA_DB_PASSWORD: randomBytes(32).toString('hex'),
 };
 
 // Mask first, before anything else could print the values.
