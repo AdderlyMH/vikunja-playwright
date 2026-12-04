@@ -10,6 +10,7 @@ import {
   expect,
   type APIRequest,
   type APIRequestContext,
+  type Page,
   type TestDetailsAnnotation,
 } from '@playwright/test';
 import { env } from '../config/env.ts';
@@ -17,6 +18,7 @@ import { createApiClient, type ApiClient, type ApiResponse } from '../api/index.
 import type { RegisterInput } from '../api/clients/auth.ts';
 import type { User } from '../api/contracts.ts';
 import { buildUserCredentials, type UserCredentials } from '../data/builders.ts';
+import { readUiUsers, storageStatePath, type UiUser, type UiUsers } from '../ui/auth-state.ts';
 
 export interface AuthedUser {
   readonly credentials: UserCredentials;
@@ -28,6 +30,12 @@ export interface AuthedUser {
 interface WorkerFixtures {
   userA: AuthedUser;
   userB: AuthedUser;
+  /** UI users from the setup project (`.auth/users.json`). Only available in the chromium project. */
+  uiUsers: UiUsers;
+  /** API client logged in as the UI owner, the user in the chromium project's default storage state. */
+  ownerApi: ApiClient;
+  /** API client logged in as the UI member, the second user (for sharing). */
+  memberApi: ApiClient;
 }
 
 interface TestFixtures {
@@ -41,6 +49,8 @@ interface TestFixtures {
   clientFor: (token: string) => Promise<ApiClient>;
   /** POST /register without a token. */
   register: (body: RegisterInput) => Promise<ApiResponse<User>>;
+  /** A page logged in as the UI member, in its own browser context (closed after the test). */
+  memberPage: Page;
 }
 
 function newApiContext(request: APIRequest, token?: string): Promise<APIRequestContext> {
@@ -68,6 +78,25 @@ async function provideUser(
   await authedContext.dispose();
 }
 
+/** Logs in fresh per worker, so the API client does not depend on the 600 s JWT in the storage state. */
+async function provideUiApi(
+  request: APIRequest,
+  user: UiUser,
+  use: (api: ApiClient) => Promise<void>,
+): Promise<void> {
+  const anonContext = await newApiContext(request);
+  const { token } = (
+    await createApiClient(anonContext).auth.login({
+      username: user.username,
+      password: user.password,
+    })
+  ).data();
+  await anonContext.dispose();
+  const authedContext = await newApiContext(request, token);
+  await use(createApiClient(authedContext));
+  await authedContext.dispose();
+}
+
 export const test = base.extend<TestFixtures, WorkerFixtures>({
   userA: [
     async ({ playwright }, use) => {
@@ -81,6 +110,33 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     },
     { scope: 'worker' },
   ],
+  uiUsers: [
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires an object pattern here.
+    async ({}, use) => {
+      await use(readUiUsers());
+    },
+    { scope: 'worker' },
+  ],
+  ownerApi: [
+    async ({ playwright, uiUsers }, use) => {
+      await provideUiApi(playwright.request, uiUsers.owner, use);
+    },
+    { scope: 'worker' },
+  ],
+  memberApi: [
+    async ({ playwright, uiUsers }, use) => {
+      await provideUiApi(playwright.request, uiUsers.member, use);
+    },
+    { scope: 'worker' },
+  ],
+  memberPage: async ({ browser, baseURL }, use) => {
+    const context = await browser.newContext({
+      ...(baseURL !== undefined && { baseURL }),
+      storageState: storageStatePath('member'),
+    });
+    await use(await context.newPage());
+    await context.close();
+  },
   api: async ({ userA }, use) => {
     await use(userA.api);
   },
