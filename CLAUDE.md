@@ -1,8 +1,9 @@
 # vikunja-playwright
 
 Playwright + TypeScript end-to-end suite for [Vikunja](https://vikunja.io), run against a pinned local
-container. Developed on Windows 11 (WebStorm, Docker Desktop). CI runs on Linux. **No tests exist yet.**
-Future specs go under `tests/`.
+container. Developed on Windows 11 (WebStorm, Docker Desktop). CI runs on Linux. The API suite lives in
+`tests/api/` (Playwright project `api`, no browser). There are no UI specs yet. Spec-vs-reality
+differences are recorded in `docs/findings.md`.
 
 ## Commands
 
@@ -12,14 +13,17 @@ Future specs go under `tests/`.
 | `npm run stack:up`   | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops). |
 | `npm run stack:down` | Stop the stack (data kept).                                                              |
 | `npm run reset`      | Wipe all data via `DELETE /api/v2/test/all`.                                             |
-| `npm run reset:hard` | `docker compose down -v`, then `stack:up`. Also wipes uploaded files.                    |
+| `npm run reset:hard` | `docker compose down -v`, then `stack:up`. Also wipes the database and uploaded files.   |
 | `npm run spec:fetch` | Save the container's own spec to `openapi/vikunja-<version>.json`.                       |
+| `npm run spec:types` | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).      |
 | `npm run lint`       | ESLint, zero warnings allowed.                                                           |
 | `npm run typecheck`  | `tsc` (strict, no emit).                                                                 |
 | `npm run format`     | Prettier write.                                                                          |
 | `npm test`           | `playwright test --pass-with-no-tests`. Needs the stack up, because global setup runs.   |
+| `npm run test:api`   | `playwright test --project=api`: the API suite only.                                     |
 
-First run: copy `.env.example` to `.env` and fill both secrets with
+First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SERVICE_SECRET`,
+`VIKUNJA_TESTING_TOKEN`, `VIKUNJA_DB_PASSWORD`) with
 `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
 
 ## Stack
@@ -28,9 +32,19 @@ First run: copy `.env.example` to `.env` and fill both secrets with
   tag **and** the digest together, then run `npm run spec:fetch` and review the API diff.
 - The port is bound to `127.0.0.1` only, because the testing token enables DB-wipe routes. Never expose
   it beyond loopback.
-- SQLite and files live in named volumes (`vikunja-db`, `vikunja-files`). Never bind-mount host paths.
-  The container runs as root (`user: '0:0'`), because the image's uid 1000 can't write to fresh
-  root-owned named volumes. This override is for the throwaway test container only.
+- Database: PostgreSQL (`postgres:18.7-alpine`, pinned by digest, service `db`). It is not SQLite,
+  because SQLite's single writer makes Vikunja return 500 "database is locked" under parallel tests
+  (`docs/findings.md` F-009, F-011). The db port is **not** published: only `vikunja` reaches it, as
+  host `db`. `vikunja` starts after the `pg_isready` healthcheck passes (`depends_on: service_healthy`).
+  The password comes from `VIKUNJA_DB_PASSWORD` in `.env`. Postgres applies it only when the volume is
+  first created, so after changing it run `docker compose down -v`, then `npm run stack:up`.
+- Data lives in named volumes (`vikunja-pg`, `vikunja-files`). Never bind-mount host paths. The Vikunja
+  container runs as root (`user: '0:0'`), because the image's uid 1000 can't write to the fresh
+  root-owned `vikunja-files` volume. This override is for the throwaway test container only.
+- `stack:up` watches both containers (`vikunja-e2e-vikunja-1`, `vikunja-e2e-db-1`) and fails fast on a
+  crash loop or an `unhealthy` healthcheck, printing the last 30 log lines.
+- `VIKUNJA_RATELIMIT_NOAUTHLIMIT` is raised to 1000, because the unauthenticated limit (10 per 60 s per
+  IP) applies even with `RATELIMIT_ENABLED=false` (Known unknowns #6).
 - `VIKUNJA_SERVICE_SECRET` is fixed in `.env` so JWTs survive restarts. Changing `.env` requires
   `docker compose up -d --force-recreate`.
 
@@ -47,6 +61,7 @@ First run: copy `.env.example` to `.env` and fill both secrets with
 
 - Seed and arrange through **v2** (`/api/v2`, OpenAPI 3.1, REST: `POST` creates, `PUT` replaces, `PATCH`
   partially updates).
+  Exception: `PUT /projects/{id}` keeps omitted fields (`docs/findings.md` F-004). Task PUT does replace.
 - Auth schemes: `JWTKeyAuth` (bearer JWT from `POST /api/v2/login`) or `APITokenAuth` (bearer API
   token with a `tk_` prefix, from `POST /api/v2/tokens`). The spec's scheme descriptions still say
   `/api/v1/login` and `/api/v1/tokens`. They are out of date, because v2 has both paths.
@@ -59,6 +74,32 @@ First run: copy `.env.example` to `.env` and fill both secrets with
   POST for update. Do not copy that.
 - Source of truth: `openapi/vikunja-2.8.0.json` (from `spec:fetch`), **not** try.vikunja.io, which runs
   unreleased `main`.
+- When you upgrade the spec, run `npm run spec:types` too, then `npm run typecheck`. The generated file is
+  committed and excluded from ESLint and Prettier. It is generated with `--default-non-nullable=false`,
+  because otherwise fields with a spec `default` become required, e.g. `VikunjaErrorModel.type`, which
+  real error bodies leave out.
+
+## API test layer (`src/api/`, `tests/api/`)
+
+- Client: `createApiClient(context)` (`src/api/index.ts`) → `auth`, `projects`, `tasks`, `labels`,
+  `taskLabels`. Request types come from the generated schema (`src/api/types.ts`). Each call returns an
+  `ApiResponse`: `data()` checks the expected success status and parses with Zod, `problem()` parses
+  problem+json errors, and `legacyError()` parses the v1-style 401 body.
+- Contracts: `src/api/contracts.ts` is small and hand-written. Each schema has
+  `satisfies z.ZodType<Schema<'X'>>`, so it must stay assignable to the generated type. List only fields
+  that every real response carries. Do not mirror the spec.
+- Paths: `baseURL` is `env.apiV2BaseUrl` (with a trailing slash), and the client strips the leading `/`
+  from spec paths. Without that, Playwright drops `/api/v2`.
+- Fixtures: import `test`, `expect` and `finding` only from `src/fixtures/index.ts`. Worker-scoped
+  `userA`/`userB` (random passwords). Test-scoped `api` (A), `apiB` (B), `anonApi`, `clientFor(token)` and
+  `register(body)`.
+- Concurrency: on the PostgreSQL stack, concurrent registrations and concurrent task creates in one
+  project succeed. Do not switch the stack back to SQLite: there they return 500 "database is locked"
+  (findings F-009, F-011).
+- Data: builders in `src/data/builders.ts` (unique names). Each test creates what it needs. Compare a
+  create response with later reads through stable fields (`tests/api/support/compare.ts`, F-013).
+- Spec vs reality: assert the real behaviour, add an entry to `docs/findings.md`, and annotate the test
+  with `{ annotation: finding('F-0xx') }`. Tag every `describe` with `@api`.
 
 ## Selectors
 
@@ -103,13 +144,13 @@ wait, reset. It has no Playwright step yet and no Claude action.
 Resolved items keep their numbers, so references elsewhere (for example "Known unknowns #4") stay valid.
 
 1. **Resolved (2026-12-03):** `openapi/vikunja-2.8.0.json` was fetched from the pinned container (`info.version` `v2.8.0`) and replaces the try.vikunja.io copy.
-2. **Resolved (2026-12-03):** `DELETE /api/v1/test/all` resets data on 2.8.0.
+2. **Resolved (2026-12-03):** `DELETE /api/v1/test/all` resets data on 2.8.0 (the reset now uses v2, see #10).
 3. **Open:** whether `reset` also deletes uploaded files under `/app/vikunja/files`. Use `reset:hard` when that matters.
 4. **Resolved (2026-12-03):** the login page has no `data-cy` or `data-testid` attributes. Other pages are unchecked, so keep using role, label and id selectors.
 5. **Resolved (2026-12-03):** `GET /api/v2/health` exists on 2.8.0 and `stack:up` works. Whether the image has curl or wget is now #11.
-6. **Open:** whether `VIKUNJA_RATELIMIT_NOAUTHLIMIT` (default 10, "cannot be disabled") applies with `RATELIMIT_ENABLED=false`. Watch for 429s on parallel logins.
+6. **Resolved (2026-12-04):** yes. With `RATELIMIT_ENABLED=false`, unauthenticated routes (`/register`, `/login`) are still limited to 10 requests per 60 s per IP (fixed window, `X-Ratelimit-*` headers, then 429). A parallel API run needs about 30. `docker-compose.yml` sets `VIKUNJA_RATELIMIT_NOAUTHLIMIT: '1000'`. Findings F-012.
 7. **Resolved (2026-12-03):** `resetData()` already uses v2 (`DELETE /api/v2/test/all`), so the v1 deprecation in Vikunja's docs (deprecated in 3.0, removed in 4.0) no longer affects it.
 8. **Resolved (2026-12-03):** the pinned image pulls with its digest.
-9. **Resolved:** the 2.8.0 image (uid 1000) crash-loops on fresh root-owned named volumes, so the test container runs as `user: '0:0'`. Recheck when the image tag changes.
+9. **Resolved:** the 2.8.0 image (uid 1000) crash-loops on fresh root-owned named volumes, so the test container runs as `user: '0:0'`. Since the move to PostgreSQL this applies only to `vikunja-files`. Recheck when the image tag changes.
 10. **Resolved (2026-12-03):** `DELETE /api/v2/test/all` with the raw testing token in `Authorization` returned 200 on the 2.8.0 container (`npm run reset`). `PUT /api/v2/test/{table}` is documented but not yet called.
 11. **Resolved (2026-12-03):** the image has no `sh`, so there is no `curl`, `wget` or shell-based healthcheck. `scripts/wait-for-vikunja.ts` (HTTP wait plus the container crash-loop check) stays the readiness check.
