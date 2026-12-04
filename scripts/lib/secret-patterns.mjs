@@ -28,10 +28,15 @@ export function commandTouchesSecretFile(command) {
  * openapi/*.json is a generated public API spec that `npm run spec:fetch` pulls from our own local
  * test container. Its descriptions contain example tokens, e.g. the public jwt.io sample JWT in
  * components.schemas.LinkShareToken. The patterns themselves are not loosened for any other file.
+ * src/api/generated/schema.d.ts is generated from that spec by `npm run spec:types` and copies its
+ * examples into JSDoc `@example` tags, including the same jwt.io sample.
  * `relativePath` is relative to the repo root. Both / and \ separators are accepted.
  */
 export function isSecretScanExempt(relativePath) {
-  return /^openapi\/[^/]+\.json$/.test(String(relativePath).replaceAll('\\', '/'));
+  const normalized = String(relativePath).replaceAll('\\', '/');
+  return (
+    /^openapi\/[^/]+\.json$/.test(normalized) || normalized === 'src/api/generated/schema.d.ts'
+  );
 }
 
 const PATTERNS = [

@@ -13,6 +13,7 @@ export default tseslint.config(
       'playwright-report/',
       'blob-report/',
       'openapi/',
+      'src/api/generated/',
       '.idea/',
     ],
   },

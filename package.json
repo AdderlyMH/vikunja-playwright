@@ -17,7 +17,9 @@
     "reset:hard": "docker compose down -v && npm run stack:up",
     "spec:fetch": "node scripts/fetch-openapi.ts",
     "prepare": "node scripts/install-git-hooks.mjs",
-    "test": "playwright test --pass-with-no-tests"
+    "test": "playwright test --pass-with-no-tests",
+    "spec:types": "openapi-typescript openapi/vikunja-2.8.0.json --default-non-nullable=false -o src/api/generated/schema.d.ts",
+    "test:api": "playwright test --project=api"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -28,9 +30,15 @@
     "eslint-config-prettier": "10.1.9",
     "eslint-plugin-playwright": "2.12.2",
     "globals": "17.15.0",
+    "openapi-typescript": "7.13.0",
     "prettier": "3.10.2",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
     "zod": "4.6.7"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }

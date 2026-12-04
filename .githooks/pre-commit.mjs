@@ -28,8 +28,8 @@ for (const file of staged.filter(isSecretPath)) {
 
 // 2. Secrets in added lines (each file is reported, the value never is).
 for (const file of staged) {
-  // openapi/*.json: generated public spec from our own test container, which contains example
-  // tokens in its descriptions. See isSecretScanExempt.
+  // openapi/*.json and src/api/generated/schema.d.ts: the generated public spec from our own test
+  // container and the types generated from it, which contain example tokens. See isSecretScanExempt.
   if (isSecretScanExempt(file)) continue;
   const diff = git('diff', '--cached', '-U0', '--no-color', '--', file);
   const added = diff
