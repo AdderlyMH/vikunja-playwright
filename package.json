@@ -19,7 +19,8 @@
     "prepare": "node scripts/install-git-hooks.mjs",
     "test": "playwright test --pass-with-no-tests",
     "spec:types": "openapi-typescript openapi/vikunja-2.8.0.json --default-non-nullable=false -o src/api/generated/schema.d.ts",
-    "test:api": "playwright test --project=api"
+    "test:api": "playwright test --project=api",
+    "check:tests": "node scripts/check-test-integrity.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

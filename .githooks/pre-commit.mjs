@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { findSecrets, isSecretPath, isSecretScanExempt } from '../scripts/lib/secret-patterns.mjs';
+import { isTestPath } from '../scripts/lib/test-integrity.mjs';
 
 const git = (...args) => {
   const result = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -41,7 +42,19 @@ for (const file of staged) {
   if (findings.length) fail(`${file}: possible ${findings.join(', ')}.`);
 }
 
-// 3. Lint and format-check staged files. This checks working-tree content, so stage what you lint.
+// 3. Test integrity on staged test files: no `.only(`, no unexplained skip/fixme/fail.
+//    Like step 4 it reads the working tree, so stage what you check.
+const stagedTests = staged.filter(isTestPath);
+if (stagedTests.length) {
+  const check = spawnSync(
+    process.execPath,
+    [path.join(root, 'scripts', 'check-test-integrity.mjs'), ...stagedTests],
+    { cwd: root, stdio: 'inherit' },
+  );
+  if (check.status !== 0) fail('test integrity check failed (npm run check:tests).');
+}
+
+// 4. Lint and format-check staged files. This checks working-tree content, so stage what you lint.
 const run = (bin, args) =>
   spawnSync(process.execPath, [path.join(root, bin), ...args], { cwd: root, stdio: 'inherit' });
 

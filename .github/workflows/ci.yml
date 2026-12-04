@@ -32,6 +32,9 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run format:check
+      # No `.only(`, no unexplained skip/fixme/fail. Files written by the Playwright MCP tools bypass
+      # the Claude edit hooks, so this is the backstop.
+      - run: npm run check:tests
 
       # Throwaway secrets: generated per run, masked, never stored in GitHub.
       - name: Generate masked secrets
