@@ -6,8 +6,9 @@
  * - `vikunja_refresh_token`: an httpOnly cookie, one per path (`/api/v1/user/token/refresh` and
  *   `/api/v2/user/token/refresh`), 3 days, or 30 days with `long_token: true` ("Stay logged in").
  *   It rotates on every refresh and is single-use: reusing it returns 401 (code 16002).
- * - The frontend calls `POST /api/v2/user/token/refresh` on load and stays logged in when that fails,
- *   but an expired JWT in localStorage sends it to /login without trying the refresh.
+ * - The frontend calls `POST /api/v2/user/token/refresh` on load and stays logged in when that fails
+ *   while the JWT is still valid. With an expired JWT it tries the refresh first and goes to /login
+ *   only if the refresh fails (checked 2026-12-07).
  *
  * Everything under `.auth/` is gitignored. The users are random and wiped by the next run's reset.
  */
