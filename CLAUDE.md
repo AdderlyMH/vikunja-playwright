@@ -140,7 +140,9 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   through `ownerApi`, never through the UI unless the UI is what is tested; share a project with
   `ownerApi.projectUsers.share`.
 - Page objects (`src/ui/`, import from `src/ui/index.ts`): composition, no inheritance, no
-  assertions in actions. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
+  assertions in actions. Exception: an action may use `expect` as a readiness gate on its own
+  input (`TaskDetail.setDescription` waits for an editable, focused editor and checks the text
+  before Save); it never asserts the outcome. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
   filters, view links; it composes `TaskDetail` and `KanbanBoard`), `TaskDetail`, `KanbanBoard`,
   `ShareDialog` (the project's "Share this project" dialog). Every action was checked against the
   live UI (2026-12-03; `ShareDialog` 2026-12-04), with results confirmed through the API.
@@ -157,6 +159,9 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
     project in the sidebar and on `/projects`, sees its tasks, but gets a disabled done checkbox, a
     plain (non-editable) title and no edit buttons, and the API answers 403 to their PATCH.
   - Kanban moves send `PUT .../buckets/{id}/tasks`.
+  - The description editor must be editable (and, after "Edit", focused) before typing; `fill`
+    raced it on a loaded runner and appended to the old text (CI run, 2026-12-07). A saved
+    one-line description is stored as `<p>text</p>`.
   - After a UI login the app lands on `/`, with the user menu button named after the username and a
     greeting h1 that contains the username.
 - Tag UI `describe`s with `@ui`.

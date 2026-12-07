@@ -3,6 +3,9 @@ import { uniqueName } from '../../../src/data/unique.ts';
 import { expect, test } from '../../../src/fixtures/index.ts';
 import { TaskDetail } from '../../../src/ui/index.ts';
 
+/** What the API stores after a one-line description is saved in the editor: `<p>text</p>`. */
+const storedDescription = (text: string): string => `<p>${text}</p>`;
+
 test.describe('Edit task', { tag: '@ui' }, () => {
   test('Edit title and description', async ({ page, ownerApi }) => {
     // 1. [API seed] With ownerApi, create a project and a task 'Draft the changelog <suffix>'.
@@ -29,14 +32,18 @@ test.describe('Edit task', { tag: '@ui' }, () => {
 
     // 4. [UI] TaskDetail.setDescription('Rollback plan is ready').
     await detail.setDescription(newDescription);
+    // The editor stores HTML: one paragraph (checked 2026-12-07).
     await expect
       .poll(async () => (await ownerApi.tasks.read(task.id)).data().description)
-      .toContain(newDescription);
+      .toBe(storedDescription(newDescription));
 
     // 5. [UI] Reload the page.
     await page.reload();
     await expect(detail.title).toHaveText(newTitle);
     await expect(detail.description).toHaveText(newDescription);
+    const stored = (await ownerApi.tasks.read(task.id)).data();
+    expect(stored.title).toBe(newTitle);
+    expect(stored.description).toBe(storedDescription(newDescription));
   });
 
   test('Replace an existing description', async ({ page, ownerApi }) => {
@@ -54,12 +61,16 @@ test.describe('Edit task', { tag: '@ui' }, () => {
 
     // 3. [UI] TaskDetail.setDescription('Rollback plan is updated') (clicks Edit first, then Save).
     await detail.setDescription(newDescription);
+    // Exact: the old text must be gone, not merely the new text present (CI run, 2026-12-07).
     await expect
       .poll(async () => (await ownerApi.tasks.read(task.id)).data().description)
-      .toContain(newDescription);
+      .toBe(storedDescription(newDescription));
 
     // 4. [UI] Reload the page. - expect: the editor shows only the new description.
     await page.reload();
     await expect(detail.description).toHaveText(newDescription);
+    expect((await ownerApi.tasks.read(task.id)).data().description).toBe(
+      storedDescription(newDescription),
+    );
   });
 });

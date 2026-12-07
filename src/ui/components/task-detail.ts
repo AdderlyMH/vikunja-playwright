@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { TASK_PATCH, untilSaved } from '../api-wait.ts';
 
 /** Priority labels as the priority select shows them (values 0 to 5). */
@@ -77,14 +77,24 @@ export class TaskDetail {
    * Replaces the description and clicks Save; resolves once saved. A task that already has a
    * description shows the editor read-only (`contenteditable="false"`) behind an "Edit" button, so
    * that is clicked first. Call it once the task has loaded (e.g. after asserting its title).
+   *
+   * The `expect` calls are readiness gates, not test assertions. After "Edit" the editor turns
+   * editable first and the app focuses it with the caret at the end about 20 ms later (2.8.0,
+   * checked 2026-12-07). `fill` selects the text in the page and inserts it in a separate driver
+   * call; if that late focus lands in between, the new text is appended to the old one (seen on
+   * CI). So: wait until it is editable and focused, fill, and check the text before Save.
    */
   async setDescription(text: string): Promise<void> {
     await this.description.waitFor();
     // Not isEditable(): it throws on contenteditable="false" instead of returning false.
     if ((await this.description.getAttribute('contenteditable')) === 'false') {
       await this.editDescription.click();
+      await expect(this.description).toHaveAttribute('contenteditable', 'true');
+      await expect(this.description).toBeFocused();
     }
     await this.description.fill(text);
+    // Save must never send half-applied content.
+    await expect(this.description).toHaveText(text);
     await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.saveDescription.click());
   }
 
