@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import { BUCKET_TASKS_PUT, untilSaved } from '../api-wait.ts';
 
 /**
  * The Kanban view of a project. Structure (fully role-based):
@@ -31,8 +32,9 @@ export class KanbanBoard {
       .filter({ hasNot: this.page.getByRole('heading', { level: 2 }) });
   }
 
-  card(title: string): Locator {
-    return this.cards().filter({
+  /** The card titled `title` anywhere on the board, or only in `bucketName`. */
+  card(title: string, bucketName?: string): Locator {
+    return this.cards(bucketName).filter({
       has: this.page.getByRole('heading', { level: 3, name: title, exact: true }),
     });
   }
@@ -44,9 +46,12 @@ export class KanbanBoard {
   /**
    * Drags a card into another bucket (the UI then sends `PUT .../buckets/{id}/tasks`). The board uses
    * native HTML5 drag and drop, which `dragTo()` drives; synthetic mouse steps do not register
-   * (checked 2026-12-03).
+   * (checked 2026-12-03). Resolves only after that PUT has succeeded, so a reload cannot race the
+   * save (the board moves the card before the server answers).
    */
   async moveCard(title: string, toBucket: string): Promise<void> {
-    await this.card(title).dragTo(this.bucket(toBucket).getByRole('list'));
+    await untilSaved(this.page, 'PUT', BUCKET_TASKS_PUT, () =>
+      this.card(title).dragTo(this.bucket(toBucket).getByRole('list')),
+    );
   }
 }

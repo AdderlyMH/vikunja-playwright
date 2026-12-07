@@ -22,6 +22,11 @@ export class ShareDialog {
   /** Disabled until a user is picked from the results. */
   readonly shareWithUserButton: Locator;
   readonly close: Locator;
+  /**
+   * Fallback (text): "Not shared with any users yet." is a plain paragraph with no role. Exact, because
+   * the teams section has a twin "Not shared with any teams yet." (checked 2026-12-06).
+   */
+  readonly noUsersMessage: Locator;
 
   constructor(page: Page) {
     this.page = page;
@@ -40,6 +45,7 @@ export class ShareDialog {
       exact: true,
     });
     this.close = this.root.getByRole('button', { name: 'Close dialog' });
+    this.noUsersMessage = this.root.getByText('Not shared with any users yet.', { exact: true });
   }
 
   async goto(projectId: number): Promise<void> {

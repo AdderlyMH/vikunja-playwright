@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import { TASK_BULK_CREATE, TASK_PATCH, untilSaved } from '../api-wait.ts';
 import { KanbanBoard } from '../components/kanban-board.ts';
 import { TaskDetail } from '../components/task-detail.ts';
 
@@ -18,6 +19,13 @@ export class ProjectTasksPage {
   readonly main: Locator;
   readonly newTask: Locator;
   readonly addTaskButton: Locator;
+  /** Every task's "Mark '<title>' as done" checkbox in the List: one per visible task. */
+  readonly doneCheckboxes: Locator;
+  /**
+   * Table view data rows. The header row (`columnheader`s) sits in its own rowgroup; excluding rows
+   * that have a columnheader keeps only task rows (checked 2026-12-06).
+   */
+  readonly tableRows: Locator;
   readonly filtersButton: Locator;
   readonly filtersDialog: Locator;
   readonly filterQuery: Locator;
@@ -31,6 +39,8 @@ export class ProjectTasksPage {
     this.main = page.getByRole('main');
     this.newTask = this.main.getByRole('textbox', { name: 'Add a task…' });
     this.addTaskButton = this.main.getByRole('button', { name: 'Add', exact: true });
+    this.doneCheckboxes = this.main.getByRole('checkbox', { name: /^Mark '.*' as done$/ });
+    this.tableRows = this.main.getByRole('row').filter({ hasNot: page.getByRole('columnheader') });
     this.filtersButton = this.main.getByRole('button', { name: 'Filters', exact: true });
     this.filtersDialog = page.getByRole('dialog', { name: 'Filters' });
     this.filterQuery = this.filtersDialog.getByRole('textbox', { name: 'Filter query' });
@@ -52,12 +62,32 @@ export class ProjectTasksPage {
     await this.viewLink(name).click();
   }
 
+  /**
+   * A project link in the sidebar's "Projects" navigation landmark. Exact: "Main navigation" also has
+   * a link named "Projects" (checked 2026-12-06).
+   */
+  sidebarProject(title: string): Locator {
+    return this.page
+      .getByRole('navigation', { name: 'Projects', exact: true })
+      .getByRole('link', { name: title, exact: true });
+  }
+
   task(title: string): Locator {
     return this.main.getByRole('link', { name: title, exact: true });
   }
 
   doneCheckbox(title: string): Locator {
     return this.main.getByRole('checkbox', { name: `Mark '${title}' as done` });
+  }
+
+  /**
+   * The Table row whose Title cell links to exactly `title`. The `#` cell's link is named "#<index>",
+   * so an exact name only matches the Title link.
+   */
+  tableRow(title: string): Locator {
+    return this.tableRows.filter({
+      has: this.page.getByRole('link', { name: title, exact: true }),
+    });
   }
 
   /**
@@ -69,8 +99,17 @@ export class ProjectTasksPage {
     return this.doneCheckbox(title).locator('xpath=..');
   }
 
+  /** Types the title and presses Enter; resolves once the task is created. */
   async addTask(title: string): Promise<void> {
     await this.newTask.fill(title);
+    await untilSaved(this.page, 'POST', TASK_BULK_CREATE, () => this.newTask.press('Enter'));
+  }
+
+  /**
+   * Presses Enter in the 'Add a task…' textbox as it is, without typing (e.g. to submit it empty).
+   * No wait: an empty submit sends no request (checked 2026-12-06).
+   */
+  async submitNewTask(): Promise<void> {
     await this.newTask.press('Enter');
   }
 
@@ -78,11 +117,15 @@ export class ProjectTasksPage {
     await this.task(title).click();
   }
 
+  /** Ticks or unticks the task in the List; resolves once saved. */
   async toggleDone(title: string): Promise<void> {
-    await this.doneToggle(title).click();
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.doneToggle(title).click());
   }
 
-  /** Vikunja filter syntax, e.g. `priority >= 3` or `done = true`. */
+  /**
+   * Vikunja filter syntax, e.g. `priority >= 3` or `done = true`. No wait: applying a filter saves
+   * nothing, it only re-reads the view's tasks (a GET), so assert on the result.
+   */
   async filter(query: string): Promise<void> {
     await this.filtersButton.click();
     await this.filterQuery.fill(query);

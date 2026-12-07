@@ -26,6 +26,14 @@ export class LoginPage {
     this.error = main.getByRole('alert');
   }
 
+  /**
+   * After a successful login: the app's user menu button, named after the username (checked
+   * 2026-12-04). Here and not in an app-shell object, because only the login tests need it so far.
+   */
+  userMenu(username: string): Locator {
+    return this.page.getByRole('button', { name: username, exact: true });
+  }
+
   async goto(): Promise<void> {
     await this.page.goto('/login');
   }

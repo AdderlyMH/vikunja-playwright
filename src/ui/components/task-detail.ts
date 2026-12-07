@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import { TASK_PATCH, untilSaved } from '../api-wait.ts';
 
 /** Priority labels as the priority select shows them (values 0 to 5). */
 export type PriorityLabel = 'Unset' | 'Low' | 'Medium' | 'High' | 'Urgent' | 'DO NOW';
@@ -26,6 +27,8 @@ export class TaskDetail {
   /** The tiptap editor: a contenteditable `div` with an aria-label (shown as text, not a textbox role). */
   readonly description: Locator;
   readonly saveDescription: Locator;
+  /** Shown under a saved description; makes the read-only editor editable. */
+  readonly editDescription: Locator;
   readonly markDone: Locator;
   readonly markUndone: Locator;
   readonly setPriority: Locator;
@@ -43,6 +46,7 @@ export class TaskDetail {
     this.title = this.root.getByRole('heading', { name: 'Title', level: 1 });
     this.description = this.root.getByLabel(/^Enter a description/);
     this.saveDescription = this.root.getByRole('button', { name: 'Save', exact: true });
+    this.editDescription = this.root.getByRole('button', { name: 'Edit', exact: true });
     this.markDone = this.root.getByRole('button', { name: 'Mark task done!' });
     this.markUndone = this.root.getByRole('button', { name: 'Mark as undone' });
     this.setPriority = this.root.getByRole('button', { name: 'Set Priority' });
@@ -58,22 +62,44 @@ export class TaskDetail {
     await this.page.goto(`/tasks/${String(taskId)}`);
   }
 
+  /** Clicks "Mark task done!" (the button then becomes "Mark as undone"); resolves once saved. */
+  async complete(): Promise<void> {
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.markDone.click());
+  }
+
+  /** Types the new title and presses Enter; resolves once saved. */
   async rename(title: string): Promise<void> {
     await this.title.fill(title);
-    await this.title.press('Enter');
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.title.press('Enter'));
   }
 
+  /**
+   * Replaces the description and clicks Save; resolves once saved. A task that already has a
+   * description shows the editor read-only (`contenteditable="false"`) behind an "Edit" button, so
+   * that is clicked first. Call it once the task has loaded (e.g. after asserting its title).
+   */
   async setDescription(text: string): Promise<void> {
+    await this.description.waitFor();
+    // Not isEditable(): it throws on contenteditable="false" instead of returning false.
+    if ((await this.description.getAttribute('contenteditable')) === 'false') {
+      await this.editDescription.click();
+    }
     await this.description.fill(text);
-    await this.saveDescription.click();
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.saveDescription.click());
   }
 
+  /** Selecting an option saves at once; resolves once saved. */
   async choosePriority(label: PriorityLabel): Promise<void> {
     if (!(await this.priority.isVisible())) await this.setPriority.click();
-    await this.priority.selectOption({ label });
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, async () => {
+      await this.priority.selectOption({ label });
+    });
   }
 
-  /** Picks the calendar day of `date` (UTC) and confirms. The time stays at the picker's default. */
+  /**
+   * Picks the calendar day of `date` (UTC) and confirms; resolves once saved. The time stays at the
+   * picker's default. Only Confirm sends a request (month, year and day send none).
+   */
   async chooseDueDate(date: Date): Promise<void> {
     await this.setDueDate.click();
     const dialog = this.dueDateDialog;
@@ -83,6 +109,8 @@ export class TaskDetail {
     // The calendar only switches to the typed year on Enter.
     await year.press('Enter');
     await dialog.getByRole('button', { name: dayButtonName(date), exact: true }).click();
-    await dialog.getByRole('button', { name: 'Confirm' }).click();
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, () =>
+      dialog.getByRole('button', { name: 'Confirm' }).click(),
+    );
   }
 }
