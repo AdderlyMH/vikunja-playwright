@@ -2,25 +2,28 @@
 
 Playwright + TypeScript end-to-end suite for [Vikunja](https://vikunja.io), run against a pinned local
 container. Developed on Windows 11 (WebStorm, Docker Desktop). CI runs on Linux. The API suite lives in
-`tests/api/` (Playwright project `api`, no browser). There are no UI specs yet. Spec-vs-reality
-differences are recorded in `docs/findings.md`.
+`tests/api/` (Playwright project `api`, no browser). The UI suite lives in `tests/ui/` plus the
+planner seed `tests/seed.spec.ts` (page objects in `src/ui/`, projects `setup` and `chromium`); UI
+plans live in `specs/`. CI runs both suites.
+Spec-vs-reality differences are recorded in `docs/findings.md`.
 
 ## Commands
 
-| Command              | What it does                                                                             |
-| -------------------- | ---------------------------------------------------------------------------------------- |
-| `npm ci`             | Install. `prepare` sets `core.hooksPath=.githooks`.                                      |
-| `npm run stack:up`   | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops). |
-| `npm run stack:down` | Stop the stack (data kept).                                                              |
-| `npm run reset`      | Wipe all data via `DELETE /api/v2/test/all`.                                             |
-| `npm run reset:hard` | `docker compose down -v`, then `stack:up`. Also wipes the database and uploaded files.   |
-| `npm run spec:fetch` | Save the container's own spec to `openapi/vikunja-<version>.json`.                       |
-| `npm run spec:types` | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).      |
-| `npm run lint`       | ESLint, zero warnings allowed.                                                           |
-| `npm run typecheck`  | `tsc` (strict, no emit).                                                                 |
-| `npm run format`     | Prettier write.                                                                          |
-| `npm test`           | `playwright test --pass-with-no-tests`. Needs the stack up, because global setup runs.   |
-| `npm run test:api`   | `playwright test --project=api`: the API suite only.                                     |
+| Command               | What it does                                                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm ci`              | Install. `prepare` sets `core.hooksPath=.githooks`.                                                                                     |
+| `npm run stack:up`    | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops).                                                |
+| `npm run stack:down`  | Stop the stack (data kept).                                                                                                             |
+| `npm run reset`       | Wipe all data via `DELETE /api/v2/test/all`.                                                                                            |
+| `npm run reset:hard`  | `docker compose down -v`, then `stack:up`. Also wipes the database and uploaded files.                                                  |
+| `npm run spec:fetch`  | Save the container's own spec to `openapi/vikunja-<version>.json`.                                                                      |
+| `npm run spec:types`  | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).                                                     |
+| `npm run lint`        | ESLint, zero warnings allowed.                                                                                                          |
+| `npm run typecheck`   | `tsc` (strict, no emit).                                                                                                                |
+| `npm run format`      | Prettier write.                                                                                                                         |
+| `npm test`            | `playwright test --pass-with-no-tests`. Needs the stack up, because global setup runs. `chromium` first runs `setup` (writes `.auth/`). |
+| `npm run test:api`    | `playwright test --project=api`: the API suite only.                                                                                    |
+| `npm run check:tests` | Scan `tests/` for `.only(` and for `test.skip/fixme/fail(` without a marker (see Hooks).                                                |
 
 First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SERVICE_SECRET`,
 `VIKUNJA_TESTING_TOKEN`, `VIKUNJA_DB_PASSWORD`) with
@@ -70,6 +73,11 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   v2 replaces a table with `PUT`, where v1 uses `PATCH`.
 - Task labels: `GET`/`POST /tasks/{task}/labels`, `PUT /tasks/{task}/labels/bulk` (replace all),
   `DELETE /tasks/{task}/labels/{label}`.
+- Project shares: `POST /projects/{project}/users` `{ username, permission }` (0 read only, the
+  default; 1 read & write; 2 admin) → 201 `ProjectUser`. Observed: 409 code 7002 if the user already
+  has access, 404 code 1005 for an unknown user, 403 for a caller who is not a project admin.
+- Task dates: an unset `due_date` (like every task date) is `0001-01-01T00:00:00Z`, never null;
+  sending `due_date: null` clears it to that (`docs/findings.md` F-008).
 - v1 is used only by the `waitForVikunja()` fallback to `/api/v1/info`. v1 uses PUT for create and
   POST for update. Do not copy that.
 - Source of truth: `openapi/vikunja-2.8.0.json` (from `spec:fetch`), **not** try.vikunja.io, which runs
@@ -81,8 +89,9 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
 
 ## API test layer (`src/api/`, `tests/api/`)
 
-- Client: `createApiClient(context)` (`src/api/index.ts`) → `auth`, `projects`, `tasks`, `labels`,
-  `taskLabels`. Request types come from the generated schema (`src/api/types.ts`). Each call returns an
+- Client: `createApiClient(context)` (`src/api/index.ts`) → `auth`, `projects`, `projectUsers`
+  (`share(projectId, { username, permission? })`, `SHARE_PERMISSION` in `contracts.ts`), `tasks`,
+  `labels`, `taskLabels`. Request types come from the generated schema (`src/api/types.ts`). Each call returns an
   `ApiResponse`: `data()` checks the expected success status and parses with Zod, `problem()` parses
   problem+json errors, and `legacyError()` parses the v1-style 401 body.
 - Contracts: `src/api/contracts.ts` is small and hand-written. Each schema has
@@ -92,7 +101,9 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   from spec paths. Without that, Playwright drops `/api/v2`.
 - Fixtures: import `test`, `expect` and `finding` only from `src/fixtures/index.ts`. Worker-scoped
   `userA`/`userB` (random passwords). Test-scoped `api` (A), `apiB` (B), `anonApi`, `clientFor(token)` and
-  `register(body)`.
+  `register(body)`. Every API fixture, `anonApi` and so `register` included, builds its own request
+  context on `env.apiV2BaseUrl`, never the built-in `request` (whose baseURL is the UI origin in
+  browser projects), so they work in both the `api` and `chromium` projects.
 - Concurrency: on the PostgreSQL stack, concurrent registrations and concurrent task creates in one
   project succeed. Do not switch the stack back to SQLite: there they return 500 "database is locked"
   (findings F-009, F-011).
@@ -101,12 +112,122 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
 - Spec vs reality: assert the real behaviour, add an entry to `docs/findings.md`, and annotate the test
   with `{ annotation: finding('F-0xx') }`. Tag every `describe` with `@api`.
 
+## UI test layer (`src/ui/`, `tests/setup/`, `tests/seed.spec.ts`)
+
+- How the 2.8.0 frontend authenticates (inspected 2026-12-03 against the running container):
+  - `localStorage.token` holds a JWT that **always lives 600 s**. `long_token` does not change that.
+  - `vikunja_refresh_token` is an httpOnly, `SameSite=Lax` cookie, set twice (paths
+    `/api/v1/user/token/refresh` and `/api/v2/user/token/refresh`). It lives 3 days, or **30 days
+    with `long_token: true`** (the "Stay logged in" checkbox). An API login sets it too.
+  - The frontend calls `POST /api/v2/user/token/refresh` on load and periodically. The refresh token
+    **rotates and is single-use**: reusing one returns 401 `code 16002`. Old JWTs stay valid until
+    they expire. A failed refresh does not log the user out, but an expired JWT in localStorage sends
+    the app to `/login` without trying the refresh.
+  - Other localStorage keys (`API_URL`, `serverClockOffset`, menu state) are UI preferences.
+- Projects: `setup` runs `tests/setup/auth.setup.ts` once per run, serially, after global setup. It
+  registers an owner and a member through the API (random passwords from `buildUserCredentials()`),
+  logs in with `long_token: true` in a fresh request context, puts the JWT and the refresh cookies
+  into a browser context, loads `/` until the user menu shows, and saves `.auth/owner.json`,
+  `.auth/member.json` and `.auth/users.json` (ids, usernames, passwords). `.auth/` is gitignored; the
+  users are throwaway and wiped by the next run's reset. `chromium` depends on `setup` and uses
+  `.auth/owner.json`. Browser projects pin `locale: 'en-US'` and `timezoneId: 'UTC'`: the date picker
+  names days in the locale and stores a picked day as noon local time.
+- Fixtures (UI): `ownerApi`/`memberApi` (worker-scoped, a fresh API login with the stored password,
+  so they do not depend on the 600 s JWT in the storage state), `uiUsers`, and `memberPage` (a page
+  in its own context with `.auth/member.json`). A login test starts logged out with
+  `test.use({ storageState: { cookies: [], origins: [] } })` and registers its own user through
+  `register` (it targets the API base URL, so it works in `chromium`; checked 2026-12-06). Seed
+  through `ownerApi`, never through the UI unless the UI is what is tested; share a project with
+  `ownerApi.projectUsers.share`.
+- Page objects (`src/ui/`, import from `src/ui/index.ts`): composition, no inheritance, no
+  assertions in actions. Exception: an action may use `expect` as a readiness gate on its own
+  input or on the app having applied its save (`TaskDetail.setDescription` waits for an editable,
+  focused editor and checks the text before Save; `rename` and `ProjectTasksPage.filter` check the
+  typed text of their contenteditables; the "applied" gates in "Save waits" below); it never
+  asserts the outcome. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
+  filters, view links; it composes `TaskDetail` and `KanbanBoard`), `TaskDetail`, `KanbanBoard`,
+  `ShareDialog` (the project's "Share this project" dialog). Every action was checked against the
+  live UI (2026-12-03; `ShareDialog` 2026-12-04), with results confirmed through the API.
+- UI behaviour to know (checked 2026-12-04):
+  - Done tasks: ticking a task in the List view saves `done = true` at once, but the row stays
+    visible with its checkbox checked (still there after 12 s). It is hidden (view filter
+    `done = false`) only after a reload or after switching to another view and back. The Table view
+    shows done tasks, with "Done" in the Done column. In the Kanban view a done task sits in the
+    "Done" bucket with a "Done" badge.
+  - The List view's `done = false` view filter is combined with a typed filter, so `done = true`
+    there shows nothing; use the Table view to filter on done.
+  - The share dialog's user search reacts to key events only, so use `pressSequentially`, not
+    `fill`. The result is an `option` in a `listbox`. A new share is "Read only": the member sees the
+    project in the sidebar and on `/projects`, sees its tasks, but gets a disabled done checkbox, a
+    plain (non-editable) title and no edit buttons, and the API answers 403 to their PATCH.
+  - Kanban moves send `PUT .../buckets/{id}/tasks`.
+  - The description editor must be editable (and, after "Edit", focused) before typing; `fill`
+    raced it on a loaded runner and appended to the old text (CI run, 2026-12-07). A saved
+    one-line description is stored as `<p>text</p>`.
+  - Every task-view save sends the whole task (`application/json-patch+json`) from the app's
+    in-memory copy, which is updated only after the previous response has been processed. A save
+    sent in that window undoes the earlier edit (`docs/findings.md` F-015, 2026-12-07). Signals that
+    the app has applied a save: `document.title` = `<title> | Vikunja` (rename), "Saved!" added in
+    the Description section (description), the toast "The task was saved successfully." added
+    (priority, due date). The toast lasts about 4 s, and a second save while it is shown adds no
+    new one.
+  - After a UI login the app lands on `/`, with the user menu button named after the username and a
+    greeting h1 that contains the username.
+- Tag UI `describe`s with `@ui`.
+
+### Save waits (`src/ui/api-wait.ts`)
+
+Actions that save resolve only after `untilSaved()` sees a 2xx for the request below (method and
+pathname only; a non-2xx throws). A 2xx does not mean the app has applied the save (F-015), so
+task-detail actions also wait for an "applied" signal where one exists: `untilShown()` arms a
+MutationObserver in a scope before the action and waits until a node with the text is added
+(short-lived indicators count; it throws at once if the text is already shown). Assert on the
+result for the actions without a wait.
+
+| Action                                       | Request                                   | 2xx waited?              | Applied gate                                    |
+| -------------------------------------------- | ----------------------------------------- | ------------------------ | ----------------------------------------------- |
+| `ProjectTasksPage.addTask`                   | `POST /api/v2/projects/{id}/tasks/bulk`   | yes (`TASK_BULK_CREATE`) | none                                            |
+| `ProjectTasksPage.submitNewTask` (empty)     | none (an empty submit sends nothing)      | no                       | none                                            |
+| `ProjectTasksPage.toggleDone`                | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
+| `ProjectTasksPage.filter`                    | `GET` of the view's tasks (saves nothing) | no, assert on the result | none (checks the typed query before submitting) |
+| `TaskDetail.complete`                        | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
+| `TaskDetail.rename`                          | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | `document.title` = `<title> \| Vikunja`         |
+| `TaskDetail.setDescription`                  | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | "Saved!" added in the Description section       |
+| `TaskDetail.choosePriority`                  | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | success toast added                             |
+| `TaskDetail.chooseDueDate`                   | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none: after a priority save no new toast shows  |
+| `KanbanBoard.moveCard`                       | `PUT .../buckets/{id}/tasks`              | yes (`BUCKET_TASKS_PUT`) | none                                            |
+| `ShareDialog.shareWithUser`, `setPermission` | the share request (not matched)           | no, assert on the row    | none                                            |
+| `LoginPage.login`                            | the login request (not matched)           | no, assert on the result | none                                            |
+
+A test with a save after `chooseDueDate`, `complete`, `toggleDone` or `moveCard` must not rely on
+the first edit surviving: check every field through `ownerApi` after a reload, in one assertion.
+
 ## Selectors
 
 - Use `getByRole` and `getByLabel` first, then stable ids (`#username`, `#password`, `#loginform`),
   then visible text.
 - `testIdAttribute` is deliberately unset. Do not depend on `data-cy` or `data-testid` (see Known
   unknowns #4).
+
+### Fallback locators
+
+Only places in `src/ui/` that are not plain role or label locators, and why (from ARIA snapshots of
+the 2.8.0 UI, 2026-12-03):
+
+| Element                         | Locator                                                                                                                                           | Why                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Login "Stay logged in" (click)  | `getByText('Stay logged in', { exact: true })` (the label)                                                                                        | `check()` on the checkbox reports "did not change its state"; clicking the label works. State is still read from `getByRole('checkbox')`.    |
+| List "Mark '…' as done" (click) | `getByRole('checkbox', { name }).locator('xpath=..')`                                                                                             | The input is `is-sr-only` (0.125 px, clipped), so Playwright sees it as outside the viewport. Its parent `<label>` has only an SVG, no text. |
+| List task row                   | none: task link and checkbox by name                                                                                                              | Rows are `div`s inside `ul.tasks`, with no `listitem` role. Do not build a row locator.                                                      |
+| Kanban card                     | `listitem` with an h3, `hasNot` an h2                                                                                                             | Bucket `listitem`s contain card headings too; excluding items with an h2 (the bucket name) keeps only cards.                                 |
+| Table data row                  | `row` `hasNot` a `columnheader`; one task: `has` its title `link` (exact)                                                                         | The header row is a `row` too. The `#` cell's link is named `#<index>`, so the exact title only matches the Title cell (2026-12-06).         |
+| Login password                  | `getByLabel('Password', { exact: true })`                                                                                                         | The "Show the password" toggle also matches a non-exact label.                                                                               |
+| Task description                | `getByLabel(/^Enter a description/)`                                                                                                              | The tiptap editor is a contenteditable `div` with an `aria-label` but no `textbox` role.                                                     |
+| Description section (gate)      | `getByRole('heading', { name: 'Description', level: 2 }).locator('xpath=..')`                                                                     | Scope for the "Saved!" gate. Not exact: while "Saved!" shows, the heading's name is "Description Saved!" (2026-12-07).                       |
+| Success toast scope (gate)      | `page.locator('body')`                                                                                                                            | The toast renders outside `main`, as a `div` with no role (2026-12-07). Used only as the scope that `untilShown()` watches.                  |
+| Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.    |
+| Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                         |
+| Share dialog "Share" (users)    | `div` that `has` the "Shared with these users" heading and `hasNot` the teams heading, then `getByRole('button', { name: 'Share', exact: true })` | The user and team sections each have a "Share" button with identical markup and no landmark; this scoping matches exactly one section.       |
 
 ## Code rules
 
@@ -129,26 +250,80 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   read `.env`.** Use `.env.example` to learn the variable names.
 - `.claude/hooks/lint-on-edit.mjs` (PostToolUse) runs Prettier and `eslint --fix` on the edited file.
   Remaining errors come back to Claude to fix.
-- `.githooks/pre-commit` (via `pre-commit.mjs`) blocks secret files and secrets in staged lines, then
-  runs ESLint and a Prettier check on staged files.
-- Shared patterns: `scripts/lib/secret-patterns.mjs`.
+- `.claude/hooks/guard-test-integrity.mjs` (PreToolUse) blocks Edit/Write/MultiEdit under `tests/`
+  that **adds** a `.only(` line, or a `test.skip(`, `test.fixme(` or `test.fail(` line (also on
+  `test.describe`) unless that line or the line above contains `finding(`, an `F-0NN` id or a
+  `// reason:` comment. Lines that already exist are not flagged. It also blocks Bash/PowerShell
+  commands with `--update-snapshots`, or with a standalone `-u` when the command runs Playwright
+  (`playwright`, `npm test`, `npm run test*`). Snapshot updates are the user's call.
+- `.githooks/pre-commit` (via `pre-commit.mjs`) blocks secret files and secrets in staged lines, runs
+  `check:tests` on staged test files, then runs ESLint and a Prettier check on staged files.
+- Shared patterns: `scripts/lib/secret-patterns.mjs` and `scripts/lib/test-integrity.mjs` (the
+  integrity rules, used by the hook, `scripts/check-test-integrity.mjs`, pre-commit and CI).
+
+## Playwright test agents
+
+`npx playwright init-agents --loop=claude` (Playwright 1.65.2) generated
+`.claude/agents/playwright-test-{planner,generator,healer}.md`, `.mcp.json` (server `playwright-test`)
+and `specs/README.md`. The agent files are kept verbatim (and Prettier-ignored) so a regeneration
+diffs cleanly. Our rules live here instead.
+
+- `.mcp.json` runs `node node_modules/playwright/cli.js run-test-mcp-server` (no shell, the pinned
+  local Playwright, same on Windows and Linux). The generated `cmd /c npx ...` was Windows-only.
+- `mcp__playwright-test__browser_run_code_unsafe` is denied in `.claude/settings.json`: it runs
+  arbitrary code in the MCP server process.
+- **Do not run the healer until Phase 7.** Its prompt marks stuck tests `test.fixme()` and tells it
+  never to ask the user, which contradicts our rule that a skip needs a finding or a reason.
+- **MCP writes bypass the edit hooks.** `planner_save_plan` and `generator_write_test` write files from
+  the MCP server, not through Edit/Write, so `guard-secrets`, `guard-test-integrity` and `lint-on-edit`
+  never see them. Enforcement for those files is `npm run check:tests`, `npm run lint`,
+  `npm run format` (run it on `specs/` after planning), the pre-commit hook and CI. The hooks do fire
+  for an agent's own Claude Code tool calls: on 2026-12-04 a `Read` of a nonexistent `*.key` path
+  inside the planner subagent was blocked by `guard-secrets`.
+- The MCP server writes page snapshots and console logs to `.playwright-mcp/`, which is ignored by git
+  and Prettier; delete it when an agent session is done.
+- Each `planner_setup_page`/`generator_setup_page` call runs the seed through the test runner, which
+  runs `globalSetup` and therefore `resetData()`. Do not run other tests while an agent is working.
+- Rules for the planner and the generator (put them in every prompt, because the agent files do not
+  know them):
+  - Call `planner_setup_page`/`generator_setup_page` with `project: "chromium"` and seed
+    `tests/seed.spec.ts`. Without `project`, the tools use the first project in the config (`api`,
+    which has no browser).
+  - Selectors: `getByRole` first, then `getByLabel`, then stable ids, then visible text. Never
+    `data-cy`/`data-testid` (Known unknowns #4). Prefer the page objects in `src/ui/`.
+  - Tests import `test`, `expect` and `finding` only from `src/fixtures/index.ts`, never from
+    `@playwright/test`.
+  - No `page.click('<selector string>')`, `page.fill(...)` or other string-selector page methods. Use
+    locators.
+  - Plans mark each step **[API seed]** (arranged through the API fixtures) or **[UI]** (what the
+    test drives and asserts).
 
 ## CI
 
 `.github/workflows/ci.yml` (ubuntu, job `stack`, 15-minute timeout, one run per branch with
 `cancel-in-progress`, `permissions: contents: read`):
 
-1. `npm ci`, lint, typecheck, format:check.
-2. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
-3. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
-4. `npm run test:api`. Global setup resets the data. No Playwright browsers are installed, because the
-   `api` project needs none. Install them only when a browser project joins CI.
-5. Always uploads `playwright-report/` and `test-results/` as artifact
-   `playwright-<run_id>-<attempt>` (kept 7 days). On failure it prints `docker compose logs` for both
-   services.
+1. `npm ci`.
+2. Chromium: `actions/cache` on `~/.cache/ms-playwright`, keyed by OS and the installed
+   `@playwright/test` version (so an upgrade fetches the matching browser), then
+   `npx playwright install --with-deps chromium` on every run (the apt packages are not cached; the
+   browser download is skipped on a cache hit).
+3. Lint, typecheck, format:check, check:tests.
+4. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
+5. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
+6. `npm test`: projects `api`, `setup` and `chromium`. Global setup resets the data once.
+7. On failure only: `docker compose logs --no-color --tail=200` (both services) in the job log.
+8. Unless the run was cancelled (so on success and on failure): uploads `playwright-report/` and
+   `test-results/` (traces, screenshots) as artifact `playwright-<run_id>-<attempt>`, kept 7 days.
+   `.auth/` is **never** uploaded: it holds the UI users' session cookies, JWTs and passwords. It
+   sits at the repo root, outside both paths, and the upload also lists `!**/.auth/**` as a
+   backstop. Traces themselves can record request headers (bearer JWTs) and login bodies of the
+   throwaway users; that is accepted because the stack and users exist only for that run.
 
-On CI, Playwright uses the `github` and `html` reporters, retries twice and sets `failOnFlakyTests`, so a
-test that only passes on retry fails the run. Locally it uses `list` only.
+On CI, Playwright uses the `github` and `html` reporters, 2 workers (4 vCPUs shared with one Vikunja,
+one Postgres and Chromium), retries twice and sets `failOnFlakyTests`, so a test that only passes on
+retry fails the run. Traces are recorded `on-first-retry`, screenshots `only-on-failure`, no video.
+Locally it uses `list` only, default workers and no retries.
 
 Actions are pinned by full commit SHA with the version in a comment. To update one, take the commit of
 the new release tag from the action's repository and change the SHA and the comment together. There is
@@ -169,3 +344,6 @@ Resolved items keep their numbers, so references elsewhere (for example "Known u
 9. **Resolved:** the 2.8.0 image (uid 1000) crash-loops on fresh root-owned named volumes, so the test container runs as `user: '0:0'`. Since the move to PostgreSQL this applies only to `vikunja-files`. Recheck when the image tag changes.
 10. **Resolved (2026-12-03):** `DELETE /api/v2/test/all` with the raw testing token in `Authorization` returned 200 on the 2.8.0 container (`npm run reset`). `PUT /api/v2/test/{table}` is documented but not yet called.
 11. **Resolved (2026-12-03):** the image has no `sh`, so there is no `curl`, `wget` or shell-based healthcheck. `scripts/wait-for-vikunja.ts` (HTTP wait plus the container crash-loop check) stays the readiness check.
+12. **Open:** UI tests that start more than 600 s after the `setup` project may land on `/login`. All tests share `.auth/owner.json`; the first page load in any context rotates the single-use refresh cookie only in that context, so the others cannot refresh, and an expired JWT redirects to `/login` without a refresh attempt. Not seen yet, because runs are short. If it happens, build a fresh storage state per worker or per test (API login with `long_token`, as in `tests/setup/auth.setup.ts`) instead of the shared file.
+13. **Open:** whether `mcp__playwright-test__browser_run_code_unsafe` can reach the file system. It is denied in `.claude/settings.json` regardless.
+14. **Resolved (2026-12-04):** yes. `planner_setup_page` with `project: "chromium"` and seed `tests/seed.spec.ts` reported "Running 2 tests using 1 worker", `ok 1 [project=setup] › tests\setup\auth.setup.ts`, then paused at the end of the seed on a fresh project, logged in as the new owner. `.auth/*.json` were rewritten during the call (2026-12-03 23:54 → 2026-12-04 17:30). So the seed always runs against freshly reset data with fresh `.auth/` state.

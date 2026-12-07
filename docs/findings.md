@@ -23,13 +23,14 @@ recorded so the tests can pin it.
 | [F-005](#f-005) | `PUT /tasks/{task}/labels/bulk`           | Response echoes stub labels (empty title, zero dates, `created_by: null`)                             | Medium   | `labels.spec.ts`, `contracts.spec.ts`                                  |
 | [F-006](#f-006) | `DELETE /tasks/{task}/labels/{label}`     | Detaching a label that is not attached returns 403, not 404                                           | Low      | `labels.spec.ts`                                                       |
 | [F-007](#f-007) | `GET` after `DELETE` of a project or task | 404 with undocumented codes 3018 / 4040 ("in the trash")                                              | Info     | `projects.spec.ts`, `tasks.spec.ts`                                    |
-| [F-008](#f-008) | task responses                            | Unset dates are `0001-01-01T00:00:00Z`, not null or absent                                            | Low      | `tasks.spec.ts`                                                        |
+| [F-008](#f-008) | task responses                            | Unset dates are `0001-01-01T00:00:00Z`, not null or absent; `due_date: null` clears to that           | Low      | `tasks.spec.ts`                                                        |
 | [F-009](#f-009) | `POST /register`                          | **SQLite backend only:** registration returns 500 while another write runs                            | Low      | `scripts/repro/f-009.ts` (not reproducible on the Postgres test stack) |
 | [F-010](#f-010) | project and task routes as another user   | Always 403; bodies are inconsistent                                                                   | Info     | `permissions.spec.ts`                                                  |
 | [F-011](#f-011) | `POST /projects/{project}/tasks`          | **SQLite backend only:** concurrent task creates in one project return 500                            | Low      | `scripts/repro/f-011.ts` (not reproducible on the Postgres test stack) |
 | [F-012](#f-012) | `POST /register`, `POST /login`           | Unauthenticated rate limit (429) applies with `RATELIMIT_ENABLED=false`                               | Info     | CLAUDE.md Known unknowns #6                                            |
 | [F-013](#f-013) | `POST /projects` (create responses)       | Create returns nanosecond timestamps and zero-time `owner` dates; reads return seconds and real dates | Low      | `projects.spec.ts`                                                     |
 | [F-014](#f-014) | `PUT /tasks/{task}`                       | Response has `created_by: null` and zero `created`; the stored task has both                          | Medium   | `tasks.spec.ts`                                                        |
+| [F-015](#f-015) | **UI behaviour:** task view saves         | Each save sends the whole task from a stale in-memory copy; a quick second save undoes the first      | Medium   | `edit-title-description.spec.ts`, `edit-priority-due-date.spec.ts`     |
 
 ---
 
@@ -181,12 +182,15 @@ code 3018.
 **Spec says:** `done_at` (date-time): "When the task was marked as done." The same applies to `due_date`,
 `start_date` and `end_date`.
 **Actual:** an unset date is the Go zero time `"0001-01-01T00:00:00Z"`, not null or absent. After
-`done: true`, `done_at` holds the real time.
+`done: true`, `done_at` holds the real time. `due_date` (a non-nullable string in the spec) also
+accepts `null`, on create and in a merge patch, and stores the zero time: that is how a due date is
+cleared (checked 2026-12-06).
 **Severity:** Low. Clients must treat the zero time as "unset".
 
 **Reproduce:** `node scripts/repro/f-008.ts`. By hand, as a throwaway user, create a task with only
 a title. The response has `done_at`, `due_date`, `start_date` and `end_date` all set to
-`"0001-01-01T00:00:00Z"`.
+`"0001-01-01T00:00:00Z"`. `POST` a task with `"due_date": null`, or `PATCH` (merge patch) a task that
+has a due date with `{"due_date": null}`: both return 2xx with `due_date` `"0001-01-01T00:00:00Z"`.
 
 ## F-009
 
@@ -344,3 +348,42 @@ The client parses this response with `TaskReplaceResponseSchema` (`created_by` n
 **Reproduce:** `node scripts/repro/f-014.ts`. By hand, as a throwaway user, create a project and a
 task. `PUT /api/v2/tasks/{id} {"title":"<new>"}` → the response has `created_by: null` and
 `created: "0001-01-01T00:00:00Z"`. `GET /api/v2/tasks/{id}` → the real creator and creation time.
+
+## F-015
+
+**UI behaviour** (the 2.8.0 frontend, not the API). Observed 2026-12-07.
+**Endpoint:** `PATCH /api/v2/tasks/{id}`, as the task detail view sends it.
+**Spec says:** nothing relevant: the API applies the patch it gets, which is correct.
+**Actual:** every save in the task view (title, description, priority, due date) sends the
+**whole task** as `application/json-patch+json`: one `add` op each for `title`, `description`,
+`done`, the dates, `priority` and so on, taken from the app's in-memory copy. The app updates that copy
+only after it has processed the previous save's response (8-42 ms after the response arrives). A save
+sent in that window carries the old values and undoes the earlier edit:
+
+- rename, then a description save sent before the rename's response is processed → the stored title
+  is the **old** one (20/20 in a probe; when the stale response arrives, the UI also shows the old title
+  again in `document.title`);
+- description save, then a rename sent before the description's response is processed → the stored
+  description is **empty** again (20/20);
+- priority, then the Due Date dialog opened before the priority response is processed → the late
+  update **closes the dialog** and the due date is never saved (24/24, with the priority response
+  delayed 400 ms).
+
+Each save's own response is a 2xx, so waiting for the response is not enough. Signals that fire only
+after the app has applied a save (checked by saving again in the same task as the signal: 120/120 kept
+the earlier edit): `document.title` becomes `<title> | Vikunja` after a rename; "Saved!" is added to
+the Description section after a description save; the toast "The task was saved successfully." is
+added after a priority or due-date save. That toast lasts about 4 s, and a second save while it is
+shown adds no new one.
+**Severity:** Medium. A user who edits two fields quickly on a slow connection can lose the first
+edit, with no error. In the tests it showed as rare CI flakes: the renamed title lost after a reload,
+and the Due Date dialog closing.
+
+The page objects gate on those signals (`untilShown()` in `src/ui/api-wait.ts`, `TaskDetail.rename`,
+`setDescription`, `choosePriority`). `chooseDueDate` has no usable signal after `choosePriority`,
+so the tests check every field through the API after a reload.
+
+**Reproduce:** `node scripts/repro/f-015.ts` (needs a browser: it uses the local Playwright
+Chromium). It types a description, wraps the page's `fetch` so that Save is clicked the moment the
+rename's PATCH response resolves, renames the task, then prints both PATCH bodies and the stored task:
+the second PATCH carries the old title, and the stored title is the old one.

@@ -1,0 +1,83 @@
+import type { Locator, Page } from '@playwright/test';
+
+/** Share permission labels as the per-user permission select shows them. */
+export type SharePermission = 'Read only' | 'Read & write' | 'Admin';
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The "Share this project" dialog (`/projects/{id}/settings/share`, also reached through the project
+ * settings menu, then "Share"). Actions only: assertions belong in tests.
+ *
+ * The user and team sections each have a button named exactly "Share", with identical markup and
+ * no landmark around them. `usersSection` is a structural fallback: the `div` that contains the
+ * "Shared with these users" heading but not the teams heading (exactly one, checked 2026-12-04).
+ */
+export class ShareDialog {
+  readonly page: Page;
+  readonly root: Locator;
+  readonly usersSection: Locator;
+  /** A combobox that reacts to key events only: type with `pressSequentially`, not `fill`. */
+  readonly userSearch: Locator;
+  /** Disabled until a user is picked from the results. */
+  readonly shareWithUserButton: Locator;
+  readonly close: Locator;
+  /**
+   * Fallback (text): "Not shared with any users yet." is a plain paragraph with no role. Exact, because
+   * the teams section has a twin "Not shared with any teams yet." (checked 2026-12-06).
+   */
+  readonly noUsersMessage: Locator;
+
+  constructor(page: Page) {
+    this.page = page;
+    this.root = page.getByRole('dialog', { name: 'Share this project' });
+    this.usersSection = this.root
+      .locator('div')
+      .filter({ has: page.getByRole('heading', { name: 'Shared with these users', exact: true }) })
+      .filter({
+        hasNot: page.getByRole('heading', { name: 'Shared with these teams', exact: true }),
+      });
+    this.userSearch = this.root.getByRole('combobox', {
+      name: 'Search for a user to share this project with',
+    });
+    this.shareWithUserButton = this.usersSection.getByRole('button', {
+      name: 'Share',
+      exact: true,
+    });
+    this.close = this.root.getByRole('button', { name: 'Close dialog' });
+    this.noUsersMessage = this.root.getByText('Not shared with any users yet.', { exact: true });
+  }
+
+  async goto(projectId: number): Promise<void> {
+    await this.page.goto(`/projects/${String(projectId)}/settings/share`);
+  }
+
+  /** A search result: an `option` in a `listbox`, named "<username> Click or press enter to select". */
+  userOption(username: string): Locator {
+    return this.root.getByRole('option', { name: new RegExp(`^${escapeRegExp(username)}\\s`) });
+  }
+
+  /** The row of a user the project is shared with. */
+  sharedUser(username: string): Locator {
+    return this.root
+      .getByRole('row')
+      .filter({ has: this.page.getByRole('cell', { name: username, exact: true }) });
+  }
+
+  /** The permission select in a shared user's row. */
+  permission(username: string): Locator {
+    return this.root.getByRole('combobox', { name: `Permission for ${username}` });
+  }
+
+  /** Searches, picks the user and shares. A new share is "Read only". */
+  async shareWithUser(username: string): Promise<void> {
+    await this.userSearch.click();
+    await this.userSearch.pressSequentially(username);
+    await this.userOption(username).click();
+    await this.shareWithUserButton.click();
+  }
+
+  async setPermission(username: string, permission: SharePermission): Promise<void> {
+    await this.permission(username).selectOption({ label: permission });
+  }
+}

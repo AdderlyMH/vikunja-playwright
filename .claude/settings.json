@@ -7,7 +7,8 @@
       "Read(./.env.*.local)",
       "Read(./**/*.pem)",
       "Edit(./.env)",
-      "Write(./.env)"
+      "Write(./.env)",
+      "mcp__playwright-test__browser_run_code_unsafe"
     ]
   },
   "hooks": {
@@ -18,6 +19,16 @@
           {
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-secrets.mjs\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-test-integrity.mjs\"",
             "timeout": 15
           }
         ]

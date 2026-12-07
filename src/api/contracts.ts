@@ -67,6 +67,10 @@ export const TaskSchema = z.object({
   done: z.boolean(),
   /** "0001-01-01T00:00:00Z" when not done (docs/findings.md F-008). */
   done_at: timestamp,
+  /** 0 when unset. The UI labels 1 to 5 Low, Medium, High, Urgent, DO NOW. */
+  priority: z.number().int(),
+  /** "0001-01-01T00:00:00Z" when unset, never null or absent (F-008). */
+  due_date: timestamp,
   index: z.number().int(),
   identifier: z.string(),
   labels: z.array(LabelSchema).nullable(),
@@ -85,6 +89,19 @@ export const TaskReplaceResponseSchema = TaskSchema.extend({
   created_by: UserSchema.nullable(),
 });
 export type TaskReplaceResponse = z.infer<typeof TaskReplaceResponseSchema>;
+
+/** Share permissions on `ProjectUser.permission`, as the UI's permission select labels them. */
+export const SHARE_PERMISSION = { readOnly: 0, readWrite: 1, admin: 2 } as const;
+
+/** POST /projects/{project}/users response: the project ↔ user relation (`id` is the relation's). */
+export const ProjectUserSchema = z.object({
+  id,
+  username: z.string().min(1),
+  permission: z.number().int().min(0).max(2),
+  created: timestamp,
+  updated: timestamp,
+}) satisfies z.ZodType<Schema<'ProjectUser'>>;
+export type ProjectUser = z.infer<typeof ProjectUserSchema>;
 
 export const LabelTaskSchema = z.object({
   label_id: id,
