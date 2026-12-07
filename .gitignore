@@ -84,6 +84,7 @@ playwright-report/
 blob-report/
 .auth/
 .cache/
+.playwright-mcp/
 
 ### Secrets
 .env

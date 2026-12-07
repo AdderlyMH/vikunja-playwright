@@ -10,7 +10,8 @@ export type ProjectViewName = 'List' | 'Gantt' | 'Table' | 'Kanban';
  *
  * List rows are plain `div`s inside the `list` role (no listitem), so tasks are addressed by their
  * link and their "Mark '<title>' as done" checkbox, never by a row container.
- * The List view hides done tasks by default (view filter `done = false`).
+ * Done tasks: the List view's filter `done = false` hides them only after a reload or a view switch.
+ * A task ticked with `toggleDone` stays visible, checked, until then (checked 2026-12-04).
  */
 export class ProjectTasksPage {
   readonly page: Page;
