@@ -1,4 +1,4 @@
-import type { Page, Response } from '@playwright/test';
+import type { Locator, Page, Response } from '@playwright/test';
 
 /**
  * Runs `action` and resolves only after the API request it sends has answered with a 2xx status.
@@ -31,6 +31,64 @@ export async function untilSaved(
   }
   return response;
 }
+
+let shownWatchers = 0;
+
+/**
+ * Runs `action` and resolves only after a node whose text contains `text` has been added inside
+ * `scope`. The watcher (a MutationObserver on the scope's element) is armed in the page before the
+ * action starts, so a short-lived indicator counts even if it is gone again before this function
+ * checks: the task view's "Saved!" stays about 2 s, the success toast about 4 s (2026-12-07).
+ *
+ * Use it as a "the app has applied the save" gate. A 2xx response is not enough: the app updates
+ * its in-memory task only after it has processed the response, and the next save sends that whole
+ * copy, so a save sent in between undoes the previous one (docs/findings.md F-015).
+ *
+ * Throws at once if `scope` already shows `text`: the app does not add a second success toast
+ * while one is shown (checked 2026-12-07), so the gate could never fire.
+ */
+export async function untilShown<T>(
+  scope: Locator,
+  text: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  const flag = `__vikunjaE2eShown${String(++shownWatchers)}`;
+  const alreadyShown = await scope.evaluate(
+    (element, { flag: name, text: wanted }) => {
+      if (element.textContent.includes(wanted)) return true;
+      const state = window as unknown as Record<string, boolean>;
+      state[name] = false;
+      const observer = new MutationObserver((records) => {
+        const added = records.some((record) =>
+          [...record.addedNodes].some((node) => node.textContent?.includes(wanted) === true),
+        );
+        if (added) {
+          state[name] = true;
+          observer.disconnect();
+        }
+      });
+      observer.observe(element, { childList: true, subtree: true });
+      return false;
+    },
+    { flag, text },
+  );
+  if (alreadyShown) {
+    throw new Error(`untilShown: "${text}" is already shown, so a new one cannot be detected`);
+  }
+  const result = await action();
+  await scope
+    .page()
+    .waitForFunction((name) => (window as unknown as Record<string, boolean>)[name], flag);
+  return result;
+}
+
+/**
+ * The global toast after a task save from a sidebar control (priority, due date). Shown about 4 s;
+ * a second save while it is shown adds no new toast (2026-12-07).
+ */
+export const TASK_SAVED_TOAST = 'The task was saved successfully.';
+/** The inline indicator added to a section title after a description save, about 2 s (2026-12-07). */
+export const SAVED_INDICATOR = 'Saved!';
 
 /** `PATCH /api/v2/tasks/{id}`: every task edit in the 2.8.0 UI (checked 2026-12-06). */
 export const TASK_PATCH = /^\/api\/v2\/tasks\/\d+$/;

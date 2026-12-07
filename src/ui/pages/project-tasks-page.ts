@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { TASK_BULK_CREATE, TASK_PATCH, untilSaved } from '../api-wait.ts';
 import { KanbanBoard } from '../components/kanban-board.ts';
 import { TaskDetail } from '../components/task-detail.ts';
@@ -129,6 +129,9 @@ export class ProjectTasksPage {
   async filter(query: string): Promise<void> {
     await this.filtersButton.click();
     await this.filterQuery.fill(query);
+    // Readiness gate: "Filter query" is a contenteditable `div` (role textbox, checked 2026-12-07),
+    // so check the text before submitting it, as in TaskDetail.setDescription.
+    await expect(this.filterQuery).toHaveText(query);
     await this.showResults.click();
   }
 }

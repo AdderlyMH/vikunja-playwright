@@ -141,8 +141,10 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   `ownerApi.projectUsers.share`.
 - Page objects (`src/ui/`, import from `src/ui/index.ts`): composition, no inheritance, no
   assertions in actions. Exception: an action may use `expect` as a readiness gate on its own
-  input (`TaskDetail.setDescription` waits for an editable, focused editor and checks the text
-  before Save); it never asserts the outcome. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
+  input or on the app having applied its save (`TaskDetail.setDescription` waits for an editable,
+  focused editor and checks the text before Save; `rename` and `ProjectTasksPage.filter` check the
+  typed text of their contenteditables; the "applied" gates in "Save waits" below); it never
+  asserts the outcome. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
   filters, view links; it composes `TaskDetail` and `KanbanBoard`), `TaskDetail`, `KanbanBoard`,
   `ShareDialog` (the project's "Share this project" dialog). Every action was checked against the
   live UI (2026-12-03; `ShareDialog` 2026-12-04), with results confirmed through the API.
@@ -162,6 +164,13 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   - The description editor must be editable (and, after "Edit", focused) before typing; `fill`
     raced it on a loaded runner and appended to the old text (CI run, 2026-12-07). A saved
     one-line description is stored as `<p>text</p>`.
+  - Every task-view save sends the whole task (`application/json-patch+json`) from the app's
+    in-memory copy, which is updated only after the previous response has been processed. A save
+    sent in that window undoes the earlier edit (`docs/findings.md` F-015, 2026-12-07). Signals that
+    the app has applied a save: `document.title` = `<title> | Vikunja` (rename), "Saved!" added in
+    the Description section (description), the toast "The task was saved successfully." added
+    (priority, due date). The toast lasts about 4 s, and a second save while it is shown adds no
+    new one.
   - After a UI login the app lands on `/`, with the user menu button named after the username and a
     greeting h1 that contains the username.
 - Tag UI `describe`s with `@ui`.
@@ -169,19 +178,29 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
 ### Save waits (`src/ui/api-wait.ts`)
 
 Actions that save resolve only after `untilSaved()` sees a 2xx for the request below (method and
-pathname only; a non-2xx throws). Assert on the result for the actions without a wait.
+pathname only; a non-2xx throws). A 2xx does not mean the app has applied the save (F-015), so
+task-detail actions also wait for an "applied" signal where one exists: `untilShown()` arms a
+MutationObserver in a scope before the action and waits until a node with the text is added
+(short-lived indicators count; it throws at once if the text is already shown). Assert on the
+result for the actions without a wait.
 
-| Action                                            | Request                                   | Waited?                                     |
-| ------------------------------------------------- | ----------------------------------------- | ------------------------------------------- |
-| `ProjectTasksPage.addTask`                        | `POST /api/v2/projects/{id}/tasks/bulk`   | yes (`TASK_BULK_CREATE`)                    |
-| `ProjectTasksPage.submitNewTask` (empty)          | none (an empty submit sends nothing)      | no                                          |
-| `ProjectTasksPage.toggleDone`                     | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)                          |
-| `ProjectTasksPage.filter`                         | `GET` of the view's tasks (saves nothing) | no, assert on the result                    |
-| `TaskDetail.complete`, `rename`, `setDescription` | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)                          |
-| `TaskDetail.choosePriority`, `chooseDueDate`      | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)                          |
-| `KanbanBoard.moveCard`                            | `PUT .../buckets/{id}/tasks`              | yes (`BUCKET_TASKS_PUT`)                    |
-| `ShareDialog.shareWithUser`, `setPermission`      | the share request (not matched)           | no, assert on the shared-user row           |
-| `LoginPage.login`                                 | the login request (not matched)           | no, assert on the landing page or the error |
+| Action                                       | Request                                   | 2xx waited?              | Applied gate                                    |
+| -------------------------------------------- | ----------------------------------------- | ------------------------ | ----------------------------------------------- |
+| `ProjectTasksPage.addTask`                   | `POST /api/v2/projects/{id}/tasks/bulk`   | yes (`TASK_BULK_CREATE`) | none                                            |
+| `ProjectTasksPage.submitNewTask` (empty)     | none (an empty submit sends nothing)      | no                       | none                                            |
+| `ProjectTasksPage.toggleDone`                | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
+| `ProjectTasksPage.filter`                    | `GET` of the view's tasks (saves nothing) | no, assert on the result | none (checks the typed query before submitting) |
+| `TaskDetail.complete`                        | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
+| `TaskDetail.rename`                          | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | `document.title` = `<title> \| Vikunja`         |
+| `TaskDetail.setDescription`                  | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | "Saved!" added in the Description section       |
+| `TaskDetail.choosePriority`                  | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | success toast added                             |
+| `TaskDetail.chooseDueDate`                   | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none: after a priority save no new toast shows  |
+| `KanbanBoard.moveCard`                       | `PUT .../buckets/{id}/tasks`              | yes (`BUCKET_TASKS_PUT`) | none                                            |
+| `ShareDialog.shareWithUser`, `setPermission` | the share request (not matched)           | no, assert on the row    | none                                            |
+| `LoginPage.login`                            | the login request (not matched)           | no, assert on the result | none                                            |
+
+A test with a save after `chooseDueDate`, `complete`, `toggleDone` or `moveCard` must not rely on
+the first edit surviving: check every field through `ownerApi` after a reload, in one assertion.
 
 ## Selectors
 
@@ -204,6 +223,8 @@ the 2.8.0 UI, 2026-12-03):
 | Table data row                  | `row` `hasNot` a `columnheader`; one task: `has` its title `link` (exact)                                                                         | The header row is a `row` too. The `#` cell's link is named `#<index>`, so the exact title only matches the Title cell (2026-12-06).         |
 | Login password                  | `getByLabel('Password', { exact: true })`                                                                                                         | The "Show the password" toggle also matches a non-exact label.                                                                               |
 | Task description                | `getByLabel(/^Enter a description/)`                                                                                                              | The tiptap editor is a contenteditable `div` with an `aria-label` but no `textbox` role.                                                     |
+| Description section (gate)      | `getByRole('heading', { name: 'Description', level: 2 }).locator('xpath=..')`                                                                     | Scope for the "Saved!" gate. Not exact: while "Saved!" shows, the heading's name is "Description Saved!" (2026-12-07).                       |
+| Success toast scope (gate)      | `page.locator('body')`                                                                                                                            | The toast renders outside `main`, as a `div` with no role (2026-12-07). Used only as the scope that `untilShown()` watches.                  |
 | Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.    |
 | Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                         |
 | Share dialog "Share" (users)    | `div` that `has` the "Shared with these users" heading and `hasNot` the teams heading, then `getByRole('button', { name: 'Share', exact: true })` | The user and team sections each have a "Share" button with identical markup and no landmark; this scoping matches exactly one section.       |

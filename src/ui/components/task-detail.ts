@@ -1,5 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { TASK_PATCH, untilSaved } from '../api-wait.ts';
+import {
+  SAVED_INDICATOR,
+  TASK_PATCH,
+  TASK_SAVED_TOAST,
+  untilSaved,
+  untilShown,
+} from '../api-wait.ts';
 
 /** Priority labels as the priority select shows them (values 0 to 5). */
 export type PriorityLabel = 'Unset' | 'Low' | 'Medium' | 'High' | 'Urgent' | 'DO NOW';
@@ -26,6 +32,11 @@ export class TaskDetail {
   readonly title: Locator;
   /** The tiptap editor: a contenteditable `div` with an aria-label (shown as text, not a textbox role). */
   readonly description: Locator;
+  /**
+   * The Description section: the parent of its h2. Not exact: while "Saved!" is shown, the
+   * heading's name is "Description Saved!" (checked 2026-12-07).
+   */
+  readonly descriptionSection: Locator;
   readonly saveDescription: Locator;
   /** Shown under a saved description; makes the read-only editor editable. */
   readonly editDescription: Locator;
@@ -45,6 +56,9 @@ export class TaskDetail {
     this.root = page.getByRole('main');
     this.title = this.root.getByRole('heading', { name: 'Title', level: 1 });
     this.description = this.root.getByLabel(/^Enter a description/);
+    this.descriptionSection = this.root
+      .getByRole('heading', { name: 'Description', level: 2 })
+      .locator('xpath=..');
     this.saveDescription = this.root.getByRole('button', { name: 'Save', exact: true });
     this.editDescription = this.root.getByRole('button', { name: 'Edit', exact: true });
     this.markDone = this.root.getByRole('button', { name: 'Mark task done!' });
@@ -67,10 +81,17 @@ export class TaskDetail {
     await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.markDone.click());
   }
 
-  /** Types the new title and presses Enter; resolves once saved. */
+  /**
+   * Types the new title and presses Enter; resolves once the app has applied the save. The title is
+   * a contenteditable `<h1>`, so the text is checked before Enter (as in `setDescription`). Gate:
+   * `document.title` becomes "<title> | Vikunja" only after the app has processed the PATCH response
+   * (8-42 ms after it, 2026-12-07); a save sent before that would put the old title back (F-015).
+   */
   async rename(title: string): Promise<void> {
     await this.title.fill(title);
+    await expect(this.title).toHaveText(title);
     await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.title.press('Enter'));
+    await expect(this.page).toHaveTitle(`${title} | Vikunja`);
   }
 
   /**
@@ -95,20 +116,35 @@ export class TaskDetail {
     await this.description.fill(text);
     // Save must never send half-applied content.
     await expect(this.description).toHaveText(text);
-    await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.saveDescription.click());
-  }
-
-  /** Selecting an option saves at once; resolves once saved. */
-  async choosePriority(label: PriorityLabel): Promise<void> {
-    if (!(await this.priority.isVisible())) await this.setPriority.click();
-    await untilSaved(this.page, 'PATCH', TASK_PATCH, async () => {
-      await this.priority.selectOption({ label });
-    });
+    // Gate: "Saved!" is added to the Description section once the app has applied the save
+    // (F-015). Scoped to the section: the title's own "Saved!" may still be shown after a rename.
+    await untilShown(this.descriptionSection, SAVED_INDICATOR, () =>
+      untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.saveDescription.click()),
+    );
   }
 
   /**
-   * Picks the calendar day of `date` (UTC) and confirms; resolves once saved. The time stays at the
-   * picker's default. Only Confirm sends a request (month, year and day send none).
+   * Selecting an option saves at once; resolves once the app has applied the save. Gate: the
+   * success toast is added only after the app has processed the PATCH response; opening the Due
+   * Date dialog before that let the late update close the dialog (F-015). Throws if a success
+   * toast is still shown from an earlier save (the app adds no second one, see `untilShown`).
+   */
+  async choosePriority(label: PriorityLabel): Promise<void> {
+    if (!(await this.priority.isVisible())) await this.setPriority.click();
+    await untilShown(this.page.locator('body'), TASK_SAVED_TOAST, () =>
+      untilSaved(this.page, 'PATCH', TASK_PATCH, async () => {
+        await this.priority.selectOption({ label });
+      }),
+    );
+  }
+
+  /**
+   * Picks the calendar day of `date` (UTC) and confirms; resolves once saved (2xx only). The time
+   * stays at the picker's default. Only Confirm sends a request (month, year and day send none).
+   *
+   * No "applied" gate: the only signal is the success toast, and after `choosePriority` (about 4 s)
+   * that toast is still shown and no new one is added (2026-12-07). So a save right after this one
+   * can still race it (F-015); tests check the final state through the API after a reload.
    */
   async chooseDueDate(date: Date): Promise<void> {
     await this.setDueDate.click();
