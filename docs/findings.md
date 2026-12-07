@@ -30,6 +30,7 @@ recorded so the tests can pin it.
 | [F-012](#f-012) | `POST /register`, `POST /login`           | Unauthenticated rate limit (429) applies with `RATELIMIT_ENABLED=false`                               | Info     | CLAUDE.md Known unknowns #6                                            |
 | [F-013](#f-013) | `POST /projects` (create responses)       | Create returns nanosecond timestamps and zero-time `owner` dates; reads return seconds and real dates | Low      | `projects.spec.ts`                                                     |
 | [F-014](#f-014) | `PUT /tasks/{task}`                       | Response has `created_by: null` and zero `created`; the stored task has both                          | Medium   | `tasks.spec.ts`                                                        |
+| [F-015](#f-015) | **UI behaviour:** task view saves         | Each save sends the whole task from a stale in-memory copy; a quick second save undoes the first      | Medium   | `edit-title-description.spec.ts`, `edit-priority-due-date.spec.ts`     |
 
 ---
 
@@ -347,3 +348,42 @@ The client parses this response with `TaskReplaceResponseSchema` (`created_by` n
 **Reproduce:** `node scripts/repro/f-014.ts`. By hand, as a throwaway user, create a project and a
 task. `PUT /api/v2/tasks/{id} {"title":"<new>"}` → the response has `created_by: null` and
 `created: "0001-01-01T00:00:00Z"`. `GET /api/v2/tasks/{id}` → the real creator and creation time.
+
+## F-015
+
+**UI behaviour** (the 2.8.0 frontend, not the API). Observed 2026-12-07.
+**Endpoint:** `PATCH /api/v2/tasks/{id}`, as the task detail view sends it.
+**Spec says:** nothing relevant: the API applies the patch it gets, which is correct.
+**Actual:** every save in the task view (title, description, priority, due date) sends the
+**whole task** as `application/json-patch+json`: one `add` op each for `title`, `description`,
+`done`, the dates, `priority` and so on, taken from the app's in-memory copy. The app updates that copy
+only after it has processed the previous save's response (8-42 ms after the response arrives). A save
+sent in that window carries the old values and undoes the earlier edit:
+
+- rename, then a description save sent before the rename's response is processed → the stored title
+  is the **old** one (20/20 in a probe; when the stale response arrives, the UI also shows the old title
+  again in `document.title`);
+- description save, then a rename sent before the description's response is processed → the stored
+  description is **empty** again (20/20);
+- priority, then the Due Date dialog opened before the priority response is processed → the late
+  update **closes the dialog** and the due date is never saved (24/24, with the priority response
+  delayed 400 ms).
+
+Each save's own response is a 2xx, so waiting for the response is not enough. Signals that fire only
+after the app has applied a save (checked by saving again in the same task as the signal: 120/120 kept
+the earlier edit): `document.title` becomes `<title> | Vikunja` after a rename; "Saved!" is added to
+the Description section after a description save; the toast "The task was saved successfully." is
+added after a priority or due-date save. That toast lasts about 4 s, and a second save while it is
+shown adds no new one.
+**Severity:** Medium. A user who edits two fields quickly on a slow connection can lose the first
+edit, with no error. In the tests it showed as rare CI flakes: the renamed title lost after a reload,
+and the Due Date dialog closing.
+
+The page objects gate on those signals (`untilShown()` in `src/ui/api-wait.ts`, `TaskDetail.rename`,
+`setDescription`, `choosePriority`). `chooseDueDate` has no usable signal after `choosePriority`,
+so the tests check every field through the API after a reload.
+
+**Reproduce:** `node scripts/repro/f-015.ts` (needs a browser: it uses the local Playwright
+Chromium). It types a description, wraps the page's `fetch` so that Save is clicked the moment the
+rename's PATCH response resolves, renames the task, then prints both PATCH bodies and the stored task:
+the second PATCH carries the old title, and the stored title is the old one.
