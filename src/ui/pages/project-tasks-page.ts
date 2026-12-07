@@ -1,5 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { TASK_BULK_CREATE, TASK_PATCH, untilSaved } from '../api-wait.ts';
+import {
+  TASK_BULK_CREATE,
+  TASK_PATCH,
+  untilAnswered,
+  untilSaved,
+  type SaveOptions,
+} from '../api-wait.ts';
 import { KanbanBoard } from '../components/kanban-board.ts';
 import { TaskDetail } from '../components/task-detail.ts';
 
@@ -99,10 +105,18 @@ export class ProjectTasksPage {
     return this.doneCheckbox(title).locator('xpath=..');
   }
 
-  /** Types the title and presses Enter; resolves once the task is created. */
-  async addTask(title: string): Promise<void> {
+  /**
+   * Types the title and presses Enter; resolves once the task is created. With `options.expect`
+   * (mocked failure tests), resolves once the create got exactly that answer, and throws otherwise.
+   */
+  async addTask(title: string, options: SaveOptions = {}): Promise<void> {
     await this.newTask.fill(title);
-    await untilSaved(this.page, 'POST', TASK_BULK_CREATE, () => this.newTask.press('Enter'));
+    const submit = () => this.newTask.press('Enter');
+    if (options.expect !== undefined) {
+      await untilAnswered(this.page, 'POST', TASK_BULK_CREATE, submit, options.expect);
+      return;
+    }
+    await untilSaved(this.page, 'POST', TASK_BULK_CREATE, submit);
   }
 
   /**
@@ -117,9 +131,17 @@ export class ProjectTasksPage {
     await this.task(title).click();
   }
 
-  /** Ticks or unticks the task in the List; resolves once saved. */
-  async toggleDone(title: string): Promise<void> {
-    await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.doneToggle(title).click());
+  /**
+   * Ticks or unticks the task in the List; resolves once saved. With `options.expect` (mocked failure
+   * tests), resolves once the save got exactly that answer, and throws otherwise.
+   */
+  async toggleDone(title: string, options: SaveOptions = {}): Promise<void> {
+    const click = () => this.doneToggle(title).click();
+    if (options.expect !== undefined) {
+      await untilAnswered(this.page, 'PATCH', TASK_PATCH, click, options.expect);
+      return;
+    }
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, click);
   }
 
   /**

@@ -19,6 +19,7 @@ import type { RegisterInput } from '../api/clients/auth.ts';
 import type { User } from '../api/contracts.ts';
 import { buildUserCredentials, type UserCredentials } from '../data/builders.ts';
 import { readUiUsers, storageStatePath, type UiUser, type UiUsers } from '../ui/auth-state.ts';
+import { createMocks, type Mocks } from '../ui/mocks.ts';
 
 export interface AuthedUser {
   readonly credentials: UserCredentials;
@@ -51,6 +52,11 @@ interface TestFixtures {
   register: (body: RegisterInput) => Promise<ApiResponse<User>>;
   /** A page logged in as the UI member, in its own browser context (closed after the test). */
   memberPage: Page;
+  /**
+   * Route helpers for `page` (src/ui/mocks.ts), for the mocked tests. Teardown removes every route,
+   * aborts held requests and goes back online, so nothing is left routed or offline.
+   */
+  mocks: Mocks;
 }
 
 function newApiContext(request: APIRequest, token?: string): Promise<APIRequestContext> {
@@ -136,6 +142,14 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     });
     await use(await context.newPage());
     await context.close();
+  },
+  mocks: async ({ page }, use) => {
+    const mocks = createMocks(page);
+    try {
+      await use(mocks);
+    } finally {
+      await mocks.dispose();
+    }
   },
   api: async ({ userA }, use) => {
     await use(userA.api);
