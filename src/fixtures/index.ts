@@ -43,7 +43,7 @@ interface TestFixtures {
   api: ApiClient;
   /** Authenticated as user B, a different user, for permission tests. */
   apiB: ApiClient;
-  /** No Authorization header. */
+  /** No Authorization header. Always on `env.apiV2BaseUrl`, in every project. */
   anonApi: ApiClient;
   /** Builds a client for any bearer token. Its context is disposed after the test. */
   clientFor: (token: string) => Promise<ApiClient>;
@@ -143,8 +143,12 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   apiB: async ({ userB }, use) => {
     await use(userB.api);
   },
-  anonApi: async ({ request }, use) => {
-    await use(createApiClient(request));
+  // Own context on the API base URL, not the built-in `request`: that one uses the project baseURL,
+  // which is the UI origin in browser projects, so /register would hit the frontend.
+  anonApi: async ({ playwright }, use) => {
+    const context = await newApiContext(playwright.request);
+    await use(createApiClient(context));
+    await context.dispose();
   },
   clientFor: async ({ playwright }, use) => {
     const contexts: APIRequestContext[] = [];

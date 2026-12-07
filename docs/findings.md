@@ -23,7 +23,7 @@ recorded so the tests can pin it.
 | [F-005](#f-005) | `PUT /tasks/{task}/labels/bulk`           | Response echoes stub labels (empty title, zero dates, `created_by: null`)                             | Medium   | `labels.spec.ts`, `contracts.spec.ts`                                  |
 | [F-006](#f-006) | `DELETE /tasks/{task}/labels/{label}`     | Detaching a label that is not attached returns 403, not 404                                           | Low      | `labels.spec.ts`                                                       |
 | [F-007](#f-007) | `GET` after `DELETE` of a project or task | 404 with undocumented codes 3018 / 4040 ("in the trash")                                              | Info     | `projects.spec.ts`, `tasks.spec.ts`                                    |
-| [F-008](#f-008) | task responses                            | Unset dates are `0001-01-01T00:00:00Z`, not null or absent                                            | Low      | `tasks.spec.ts`                                                        |
+| [F-008](#f-008) | task responses                            | Unset dates are `0001-01-01T00:00:00Z`, not null or absent; `due_date: null` clears to that           | Low      | `tasks.spec.ts`                                                        |
 | [F-009](#f-009) | `POST /register`                          | **SQLite backend only:** registration returns 500 while another write runs                            | Low      | `scripts/repro/f-009.ts` (not reproducible on the Postgres test stack) |
 | [F-010](#f-010) | project and task routes as another user   | Always 403; bodies are inconsistent                                                                   | Info     | `permissions.spec.ts`                                                  |
 | [F-011](#f-011) | `POST /projects/{project}/tasks`          | **SQLite backend only:** concurrent task creates in one project return 500                            | Low      | `scripts/repro/f-011.ts` (not reproducible on the Postgres test stack) |
@@ -181,12 +181,15 @@ code 3018.
 **Spec says:** `done_at` (date-time): "When the task was marked as done." The same applies to `due_date`,
 `start_date` and `end_date`.
 **Actual:** an unset date is the Go zero time `"0001-01-01T00:00:00Z"`, not null or absent. After
-`done: true`, `done_at` holds the real time.
+`done: true`, `done_at` holds the real time. `due_date` (a non-nullable string in the spec) also
+accepts `null`, on create and in a merge patch, and stores the zero time: that is how a due date is
+cleared (checked 2026-12-06).
 **Severity:** Low. Clients must treat the zero time as "unset".
 
 **Reproduce:** `node scripts/repro/f-008.ts`. By hand, as a throwaway user, create a task with only
 a title. The response has `done_at`, `due_date`, `start_date` and `end_date` all set to
-`"0001-01-01T00:00:00Z"`.
+`"0001-01-01T00:00:00Z"`. `POST` a task with `"due_date": null`, or `PATCH` (merge patch) a task that
+has a due date with `{"due_date": null}`: both return 2xx with `due_date` `"0001-01-01T00:00:00Z"`.
 
 ## F-009
 

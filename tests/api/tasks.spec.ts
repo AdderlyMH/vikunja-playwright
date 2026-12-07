@@ -27,6 +27,27 @@ test.describe('Tasks', { tag: '@api' }, () => {
     expect(task.created_by.id).toBe(userA.user.id);
   });
 
+  test(
+    'stores priority and due date; unset they are 0 and the zero time',
+    { annotation: finding('F-008') },
+    async ({ api }) => {
+      const project = await newProject(api);
+      const dueDate = '2027-02-15T12:00:00Z';
+
+      const created = (
+        await api.tasks.create(project.id, buildTask({ priority: 3, due_date: dueDate }))
+      ).data();
+      expect(created).toMatchObject({ priority: 3, due_date: dueDate });
+
+      const read = (await api.tasks.read(created.id)).data();
+      expect(read).toMatchObject({ priority: 3, due_date: dueDate });
+
+      // Unset: priority 0, due_date the zero time, not null or absent (F-008).
+      const plain = (await api.tasks.create(project.id, buildTask())).data();
+      expect(plain).toMatchObject({ priority: 0, due_date: ZERO_TIME });
+    },
+  );
+
   test('reads a task by id', async ({ api }) => {
     const project = await newProject(api);
     const created = (await api.tasks.create(project.id, buildTask())).data();
