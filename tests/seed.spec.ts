@@ -1,3 +1,4 @@
+// Both the entry point for the Playwright agents and a UI smoke test run in CI: it must keep passing.
 /**
  * Seed for the Playwright planner and generator agents (call their setup tools with
  * `project: "chromium"` and this file). It arranges data through the API as the UI owner and leaves

@@ -2,8 +2,9 @@
 
 Playwright + TypeScript end-to-end suite for [Vikunja](https://vikunja.io), run against a pinned local
 container. Developed on Windows 11 (WebStorm, Docker Desktop). CI runs on Linux. The API suite lives in
-`tests/api/` (Playwright project `api`, no browser). The UI layer (`src/ui/`, projects `setup` and
-`chromium`) so far has only the planner seed `tests/seed.spec.ts`; UI plans live in `specs/`.
+`tests/api/` (Playwright project `api`, no browser). The UI suite lives in `tests/ui/` plus the
+planner seed `tests/seed.spec.ts` (page objects in `src/ui/`, projects `setup` and `chromium`); UI
+plans live in `specs/`. CI runs both suites.
 Spec-vs-reality differences are recorded in `docs/findings.md`.
 
 ## Commands
@@ -160,6 +161,23 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
     greeting h1 that contains the username.
 - Tag UI `describe`s with `@ui`.
 
+### Save waits (`src/ui/api-wait.ts`)
+
+Actions that save resolve only after `untilSaved()` sees a 2xx for the request below (method and
+pathname only; a non-2xx throws). Assert on the result for the actions without a wait.
+
+| Action                                            | Request                                   | Waited?                                     |
+| ------------------------------------------------- | ----------------------------------------- | ------------------------------------------- |
+| `ProjectTasksPage.addTask`                        | `POST /api/v2/projects/{id}/tasks/bulk`   | yes (`TASK_BULK_CREATE`)                    |
+| `ProjectTasksPage.submitNewTask` (empty)          | none (an empty submit sends nothing)      | no                                          |
+| `ProjectTasksPage.toggleDone`                     | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)                          |
+| `ProjectTasksPage.filter`                         | `GET` of the view's tasks (saves nothing) | no, assert on the result                    |
+| `TaskDetail.complete`, `rename`, `setDescription` | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)                          |
+| `TaskDetail.choosePriority`, `chooseDueDate`      | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)                          |
+| `KanbanBoard.moveCard`                            | `PUT .../buckets/{id}/tasks`              | yes (`BUCKET_TASKS_PUT`)                    |
+| `ShareDialog.shareWithUser`, `setPermission`      | the share request (not matched)           | no, assert on the shared-user row           |
+| `LoginPage.login`                                 | the login request (not matched)           | no, assert on the landing page or the error |
+
 ## Selectors
 
 - Use `getByRole` and `getByLabel` first, then stable ids (`#username`, `#password`, `#loginform`),
@@ -259,17 +277,27 @@ diffs cleanly. Our rules live here instead.
 `.github/workflows/ci.yml` (ubuntu, job `stack`, 15-minute timeout, one run per branch with
 `cancel-in-progress`, `permissions: contents: read`):
 
-1. `npm ci`, lint, typecheck, format:check, check:tests.
-2. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
-3. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
-4. `npm run test:api`. Global setup resets the data. No Playwright browsers are installed, because the
-   `api` project needs none. Install them only when a browser project joins CI.
-5. Always uploads `playwright-report/` and `test-results/` as artifact
-   `playwright-<run_id>-<attempt>` (kept 7 days). On failure it prints `docker compose logs` for both
-   services.
+1. `npm ci`.
+2. Chromium: `actions/cache` on `~/.cache/ms-playwright`, keyed by OS and the installed
+   `@playwright/test` version (so an upgrade fetches the matching browser), then
+   `npx playwright install --with-deps chromium` on every run (the apt packages are not cached; the
+   browser download is skipped on a cache hit).
+3. Lint, typecheck, format:check, check:tests.
+4. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
+5. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
+6. `npm test`: projects `api`, `setup` and `chromium`. Global setup resets the data once.
+7. On failure only: `docker compose logs --no-color --tail=200` (both services) in the job log.
+8. Unless the run was cancelled (so on success and on failure): uploads `playwright-report/` and
+   `test-results/` (traces, screenshots) as artifact `playwright-<run_id>-<attempt>`, kept 7 days.
+   `.auth/` is **never** uploaded: it holds the UI users' session cookies, JWTs and passwords. It
+   sits at the repo root, outside both paths, and the upload also lists `!**/.auth/**` as a
+   backstop. Traces themselves can record request headers (bearer JWTs) and login bodies of the
+   throwaway users; that is accepted because the stack and users exist only for that run.
 
-On CI, Playwright uses the `github` and `html` reporters, retries twice and sets `failOnFlakyTests`, so a
-test that only passes on retry fails the run. Locally it uses `list` only.
+On CI, Playwright uses the `github` and `html` reporters, 2 workers (4 vCPUs shared with one Vikunja,
+one Postgres and Chromium), retries twice and sets `failOnFlakyTests`, so a test that only passes on
+retry fails the run. Traces are recorded `on-first-retry`, screenshots `only-on-failure`, no video.
+Locally it uses `list` only, default workers and no retries.
 
 Actions are pinned by full commit SHA with the version in a comment. To update one, take the commit of
 the new release tag from the action's repository and change the SHA and the comment together. There is

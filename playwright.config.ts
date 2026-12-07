@@ -12,6 +12,11 @@ export default defineConfig({
   testDir: './tests',
   fullyParallel: true,
   forbidOnly: env.isCI,
+  // CI: ubuntu-latest has 4 vCPUs, but every worker shares one Vikunja and one Postgres container
+  // on the same runner, and Chromium needs CPU too. 2 workers keep the stack from becoming the
+  // bottleneck (slow saves look like flaky UI waits). Locally Playwright picks half the cores.
+  // A spread, not `workers: undefined`, which exactOptionalPropertyTypes rejects.
+  ...(env.isCI ? { workers: 2 } : {}),
   retries: env.isCI ? 2 : 0,
   // On CI a test that only passes on retry fails the run; its first-retry trace is in the artifact.
   failOnFlakyTests: env.isCI,
