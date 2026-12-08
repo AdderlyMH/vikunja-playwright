@@ -473,10 +473,16 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
 - **Recorded, not asserted:** CLS on the login page (0 to 0.001, p95/median 1.7 at near zero),
   "first render" (navigation → first task) on every page, the number of responses matching the
   view's API path (`apiResponses`, expected 1), and the sanity test's value.
-- **Known anomaly:** one CI load recorded detail `apiToRender` = −12.4 ms (title shown before the
-  task response ended). Not explained: 110 local loads (idle and under k6 load) were all positive,
-  each with exactly one matching GET, and the page read the body 7-32 ms after `responseEnd`.
-  `apiResponses` in the CI artifact will show whether a second request is involved.
+- **Known anomaly (open):** in a CI run 5 of 10 detail loads had `apiResponses` = 2 (two resource
+  entries matching `^/api/v2/tasks/\d+$`), and exactly those had a negative `apiToRender` (−11 to
+  −26 ms): the metric takes the **last** matching response, so a second request after the render
+  makes it negative. Not reproduced locally (2026-12-08): 90 loads with CPU throttling ×4 and ×6
+  (short, empty and long formatted descriptions), plus 20 at ×4 with the task GET delayed 400 ms
+  or the refresh answered 429, all had exactly one `GET /api/v2/tasks/{id}` (then the comments GET
+  and a 401 refresh), no write to the task, and `updated`/`description` unchanged after 3 s open.
+  So it is unknown whether CI's second request is a re-fetch or a write; the metric and budgets
+  are unchanged. The detail test attaches `perf detail apiRequests` (every request to the task,
+  any method, with status and offset, per load); the next CI artifact will show which it is.
 - **Noise:** within a run p95/median was 1.0-1.7 (API) and 1.1-1.5 (browser timings). Between
   sessions on this laptop the same probe drifted 1.3-1.5× (login 106 → 146 ms an hour later, after
   the k6 runs), which is why the factor is 3. In-runner values in the verification runs were 1.3-1.6×
