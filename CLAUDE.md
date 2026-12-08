@@ -19,9 +19,11 @@ Spec-vs-reality differences are recorded in `docs/findings.md`.
 | `npm run spec:fetch`  | Save the container's own spec to `openapi/vikunja-<version>.json`.                                                                       |
 | `npm run spec:types`  | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).                                                      |
 | `npm run lint`        | ESLint, zero warnings allowed.                                                                                                           |
-| `npm run typecheck`   | `tsc` (strict, no emit).                                                                                                                 |
+| `npm run typecheck`   | `tsc` (strict, no emit), then `tsc -p perf/k6` (the k6 scripts, k6 types only).                                                          |
 | `npm run format`      | Prettier write.                                                                                                                          |
 | `npm test`            | `playwright test` on projects `api`, `setup`, `chromium`, `mocked` (never `visual`). Needs the stack up (global setup). Writes `.auth/`. |
+| `npm run test:perf`   | `playwright test --project=perf`: API and browser budgets, serial, real backend (see "Performance tests"). Not part of `npm test`.       |
+| `npm run perf:k6:*`   | `smoke`, `load`, `mix`: k6 in the pinned image against the local stack (`scripts/k6-docker.mjs`). Local only; `npm run reset` after.     |
 | `npm run test:visual` | The visual tests in the pinned Playwright image (`scripts/visual-docker.mjs`, see "Visual tests"). Extra args after `--` are forwarded.  |
 | `test:visual:update`  | `npm run test:visual:update`: regenerate the baselines in the container. The user's call: the integrity hook blocks it for Claude.       |
 | `npm run test:api`    | `playwright test --project=api`: the API suite only.                                                                                     |
@@ -275,6 +277,7 @@ the 2.8.0 UI, 2026-12-03):
 - Helpers come from the `mocks` fixture: `failWith(route, response)`, `answerWith(route,
 response)` (forced successes), `abortWith(route, code)`, `hold(route)` (`arrived()`,
   `release()`, `abort()`, instead of sleeps; it holds the request before it reaches the server),
+  `delay(route, ms)` (only for the perf sanity test: the timer lives in the route handler),
   `emptyList()`, `goOffline()` (returns the go-online function), `sequence()` (every handled
   request in order, by route name, to pin an order when a total is timing-dependent). Routes:
   `API_ROUTES` (`taskPatch`, `taskBulkCreate`, `viewTasks`, `tokenRefresh`). Bodies:
@@ -407,6 +410,98 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
 - **Not covered:** other browsers, other viewports, dark mode, other locales, hover and focus styles
   beyond the autofocused input, the header (masked).
 
+## Performance tests (`src/perf/`, `tests/perf/`, `perf/k6/`)
+
+- **Budgets are checked against local numbers only until CI numbers exist.** The CI `perf` job
+  uploads its JSON on every run; compare before changing anything. Never raise a budget to make a
+  failing run pass: a slower CI run is data.
+- **Project `perf`** (`npm run test:perf`, tag `@perf`): real backend, no mocks except the sanity
+  test; `workers: 1`, `fullyParallel: false`, `retries: 0` (also on CI: a retry hides slowness). Not
+  in `npm test`. Global setup resets the data, as in every run.
+- **Helper** (`src/perf/index.ts`, out of `src/ui` because it asserts): `measure(n, fn, { warmup })`
+  times `fn` with `performance.now()` in the test process (or takes the number `fn` returns, for
+  in-page values) and returns `{ samples, summary }` (n, min, median, p95 nearest-rank, max,
+  p95/median). `expectWithinBudget(measured, { median?, p95? }, label, unit)` attaches
+  `perf <label>` (samples, summary, budget) as JSON, pass or fail, and fails with
+  `<label> over budget (n, median, p95, p95/median; samples attached as "perf <label>")` plus one
+  line per exceeded value, e.g. `median 10.161 ms > budget 1 ms`. `recordMetric()` attaches without
+  asserting. `src/perf/browser.ts` reads metrics in the page: Navigation/Resource Timing (DCL, load,
+  encoded bytes of the document and all resources, request count), PerformanceObserver (LCP, CLS)
+  and a MutationObserver for the first added node containing a known text ("first render", no CSS
+  selector, as in `untilShown()`); `armEnterToText()` times Enter keydown → the new title added, in
+  the page (no Playwright polling in the number). Cold loads use the `coldContext(token?)` fixture: a
+  new context per load, the JWT in localStorage, no refresh cookie (the load-time refresh fails with
+  401, harmless while the JWT is valid). No new locators: renders are detected by text.
+- **What is measured:** API calls through the API client (request + response + Zod parse), 5
+  warmups then 30 serial samples: login, project list, tasks of a 3-task project, page 1 of a
+  200-task project, create, read, patch. The task list is paginated: 50 per page (the instance
+  maximum `max_items_per_page`), `per_page` above 50 is silently capped, page 5 of 200 tasks is
+  empty; so page 1 costs about the same with 3 or 200 tasks. Browser: 10 cold loads each of the
+  login page, List with 3 and with 50 tasks, task detail; and 10 fresh pages of Enter in "Add a
+  task…" → task shown. `GET /projects` is checked for status 200 only: unfiltered, it also returns
+  the "My Open Tasks" saved filter as a project with a negative id (and `total` counts one less),
+  which the contract (`id > 0`) rejects (seen 2026-12-08; not yet a finding).
+- **Budget rule** (`src/perf/budgets.ts`, values computed by `budgetFor()`): median budget =
+  max(3 × measured median, floor), p95 budget = max(3 × measured p95, floor). Floors: API 50 / 150 ms
+  (3 × 6-16 ms is below one GC pause on a shared runner), page timings 500 / 1000 ms (CI parses JS
+  2-3× slower; still inside the 2.5 s "good" LCP), render 200 / 400 ms (under 0.5 s), CLS 0.1 / 0.1
+  (web-vitals "good"), bytes and requests none (identical in every load). Measured 2026-12-08 on the
+  local Docker stack: Windows 11, Docker Desktop (VM 15 GiB), AMD Ryzen 5 7535HS, 12 logical CPUs;
+  API worst of 3 rounds.
+
+  | Metric (median / p95)   | Measured                                                                            | Budget                        |
+  | ----------------------- | ----------------------------------------------------------------------------------- | ----------------------------- |
+  | POST /login             | 106.2 / 108.8 ms                                                                    | 319 / 327 ms                  |
+  | GET /projects           | 6.6 / 8.0 ms                                                                        | 50 / 150 ms (floor)           |
+  | GET tasks (3)           | 8.0 / 9.2 ms                                                                        | 50 / 150 ms (floor)           |
+  | GET tasks (200, page 1) | 9.1 / 11.3 ms                                                                       | 50 / 150 ms (floor)           |
+  | POST task               | 13.2 / 21.7 ms                                                                      | 50 / 150 ms (floor)           |
+  | GET task                | 6.2 / 8.3 ms                                                                        | 50 / 150 ms (floor)           |
+  | PATCH task              | 16.1 / 18.0 ms                                                                      | 50 / 150 ms (floor)           |
+  | login DCL / load / LCP  | 133/205, 191/275, 200/276                                                           | 500/1000, 573/1000, 600/1000  |
+  | list3 DCL / load / LCP  | 133/171, 167/209, 312/364                                                           | 500/1000, 500/1000, 936/1092  |
+  | list50 DCL / load / LCP | 133/160, 169/196, 316/352                                                           | 500/1000, 506/1000, 948/1056  |
+  | detail DCL / load / LCP | 144/163, 187/207, 376/428                                                           | 500/1000, 560/1000, 1128/1284 |
+  | API → first task render | list3 31/37, list50 74/80, detail 87/99                                             | 200/400, 222/400, 262/400     |
+  | Enter → new task shown  | 43.8 / 55 ms                                                                        | 200 / 400 ms                  |
+  | CLS                     | list 0, detail 0.047                                                                | 0.1, 0.1, 0.141               |
+  | bytes / requests        | login 758 279 / 61, list3 886 012 / 92, list50 833 742 / 91, detail 1 010 271 / 102 | 3 × each                      |
+
+- **Recorded, not asserted:** CLS on the login page (0 to 0.001, p95/median 1.7 at near zero),
+  "first render" (navigation → first task) on every page, and the sanity test's value.
+- **Noise:** within a run p95/median was 1.0-1.7 (API) and 1.1-1.5 (browser timings). Between
+  sessions on this laptop the same probe drifted 1.3-1.5× (login 106 → 146 ms an hour later, after
+  the k6 runs), which is why the factor is 3. In-runner values in the verification runs were 1.3-1.6×
+  the probe's; the tightest margins were about 1.5-2× (login LCP p95, list50 API → render).
+- **Sanity test** (`delay(viewTasks, 1000)`): navigation → first task ≥ 1000 ms while response →
+  first task stays < 400 ms; without the delay it fails (552 ms).
+- **Reading a failure:** the message lists every metric over budget for that page; the attachment
+  `perf <page> <metric>` has all samples. Locally: `test-results/` and the list output; in CI: the
+  `perf-<run_id>-<attempt>` artifact, `test-results/perf-results.json` (the json reporter's copy of
+  every attachment) and the HTML report.
+- **k6** (`perf/k6/vikunja.ts`, TypeScript run directly by k6, no build step): image
+  `grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276`
+  (AGPL-3.0), `--platform linux/amd64`, through `scripts/k6-docker.mjs` (same pattern as the visual
+  script: `--network container:<vikunja>`, repo mounted read-only, summary to
+  `.cache/perf/k6-<scenario>.json`, gitignored; exit code is k6's, 99 on a crossed threshold).
+  `npm run perf:k6:smoke` (1 VU, 30 s), `perf:k6:load` (0 → 10 VUs over 30 s, 60 s at 10, 15 s
+  down), `perf:k6:mix` (60 s: 8 VUs read list/get, 2 VUs create/patch). `setup()` registers one user
+  per VU (at most 10) with a seeded project. Checks: status codes and shape (the created id and
+  title, the read id round-trips, the patched id and priority). Thresholds: `http_req_failed` < 1 %,
+  `checks` > 99 %, p95 < 150 ms per request name (3 × smoke p95 was 31-130 ms, so the floor applies).
+  Types: `@types/k6` 2.4.1 (MIT, pinned), `perf/k6/tsconfig.json` (k6 types, no Node), checked by
+  `npm run typecheck` and typed ESLint; the one rule off for `perf/k6/**` is
+  `no-unsafe-class-instance-assignment` (`@types/k6` declares scenarios as classes, k6 takes object
+  literals).
+- **Data hygiene:** a load run creates about 1 400 tasks (plus users and projects). The k6 scripts do
+  not reset in `teardown()`: `DELETE /api/v2/test/all` wipes everything (other runs' data, the UI
+  users behind `.auth/`), and it would put the testing token, a secret, into the load tool. Wipe
+  afterwards with `npm run reset`; the next Playwright run's global setup resets anyway.
+- **Not covered:** other browsers, real networks, throttling (CPU or network), HTTP/2 or a CDN,
+  Postgres tuning, long soak runs, DB-side profiling, memory leaks in the frontend. Observation, not a
+  finding: each view loads 59 JS and 19 CSS chunks over HTTP/1.1 (91-102 requests); it loads in about
+  170 ms here, and its cost on a slow network was not measured.
+
 ## Code rules
 
 - Config: import `env` from `src/config/env.ts` (Zod-validated). Reading `process.env` anywhere else is
@@ -508,6 +603,14 @@ On failure only: stack logs, and an upload of `playwright-report/visual/` and `t
 (HTML report, expected/actual/diff PNGs) as artifact `visual-<run_id>-<attempt>`, kept 7 days. It
 writes no `.auth/` (no `setup` project); `!**/.auth/**` is listed as a backstop. The `stack` job
 never runs the visual project (`npm test` lists its projects).
+
+Job `perf` (separate, not a required check, 20-minute timeout): `npm ci`, the same Chromium cache
+and install as `stack`, secrets, stack up and wait, then
+`npm run test:perf -- --reporter=github,html,json` with `PLAYWRIGHT_JSON_OUTPUT_NAME=
+test-results/perf-results.json` (every test's samples, summaries and budgets in one file). Always
+(unless cancelled, so also on success) uploads `playwright-report/` and `test-results/` as artifact
+`perf-<run_id>-<attempt>`, kept 7 days, with `!**/.auth/**` as a backstop (no `setup` project, so
+no `.auth/`). The perf project has no retries, also on CI. k6 is not in CI.
 
 On CI, Playwright uses the `github` and `html` reporters, 2 workers (4 vCPUs shared with one Vikunja,
 one Postgres and Chromium), retries twice and sets `failOnFlakyTests`, so a test that only passes on
