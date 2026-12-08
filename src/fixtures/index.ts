@@ -277,6 +277,29 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 export { expect };
 
 /**
+ * `test` for the visual tests (tests/visual/, project `visual`). Its auto worker fixture fails every
+ * test at once unless the run is inside the pinned Playwright container (scripts/visual-docker.mjs
+ * sets VISUAL_IN_DOCKER), before any page opens, so a host run can never write or compare against
+ * host-rendered screenshots (CLAUDE.md "Visual tests").
+ */
+export const visualTest = test.extend<object, { visualContainerGuard: undefined }>({
+  visualContainerGuard: [
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires an object pattern here.
+    async ({}, use) => {
+      if (!env.visualInDocker) {
+        throw new Error(
+          'Visual tests run only inside the pinned Playwright image: use `npm run test:visual` ' +
+            '(or `npm run test:visual:update` to regenerate baselines). Host-rendered screenshots ' +
+            'differ from the committed baselines and must never be written.',
+        );
+      }
+      await use(undefined);
+    },
+    { scope: 'worker', auto: true },
+  ],
+});
+
+/**
  * Waits until `probe` has returned the same value (compared as JSON) for `samples` consecutive polls,
  * `intervalMs` apart, and returns that value. For counts whose final value is timing-dependent (the
  * app refreshes the token once or twice on load): let them settle before the step under test.
