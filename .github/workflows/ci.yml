@@ -45,9 +45,11 @@ jobs:
   # Each shard is a separate runner, so each brings up its own Vikunja + PostgreSQL stack (global
   # setup resets it) and runs `setup` itself. Sharding exists to keep the pipeline scalable and to
   # exercise report merging; it does not make this suite faster (CLAUDE.md "CI").
+  # 20 minutes, not 15: once, Chromium's apt install alone took 12 min on a slow Ubuntu mirror
+  # (CLAUDE.md "CI", known CI variance).
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
