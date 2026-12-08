@@ -585,46 +585,73 @@ diffs cleanly. Our rules live here instead.
 
 ## CI
 
-`.github/workflows/ci.yml` (ubuntu, job `stack`, 15-minute timeout, one run per branch with
-`cancel-in-progress`, `permissions: contents: read`):
+`.github/workflows/ci.yml` (ubuntu; one run per ref, `cancel-in-progress` for pull requests only, so
+runs on `main` are never cancelled; `permissions: contents: read` at the top and on every new job).
+The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
 
-1. `npm ci`.
-2. Chromium: `actions/cache` on `~/.cache/ms-playwright`, keyed by OS and the installed
-   `@playwright/test` version (so an upgrade fetches the matching browser), then
-   `npx playwright install --with-deps chromium` on every run (the apt packages are not cached; the
-   browser download is skipped on a cache hit).
-3. Lint, typecheck, format:check, check:tests.
-4. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
-5. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
-6. `npm test`: projects `api`, `setup`, `chromium` and `mocked`, in one run (one data reset, one
-   HTML report; `test:real`/`test:mocked` are for local use). Global setup resets the data once.
-7. On failure only: `docker compose logs --no-color --tail=200` (both services) in the job log.
-8. Unless the run was cancelled (so on success and on failure): uploads `playwright-report/` and
-   `test-results/` (traces, screenshots) as artifact `playwright-<run_id>-<attempt>`, kept 7 days.
-   `.auth/` is **never** uploaded: it holds the UI users' session cookies, JWTs and passwords. It
-   sits at the repo root, outside both paths, and the upload also lists `!**/.auth/**` as a
-   backstop. Traces themselves can record request headers (bearer JWTs) and login bodies of the
-   throwaway users; that is accepted because the stack and users exist only for that run.
+1. **`lint`** (10 min): `npm ci`, lint, typecheck, format:check, check:tests. No stack, no browser.
+2. **`test`** (15 min per shard): matrix `shard: [1, 2]` with `SHARD_TOTAL: 2`, `fail-fast: false`.
+   A job cannot reach another job's containers, so **each shard brings up its own stack** (secrets
+   from `scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets;
+   `docker compose up -d`, then `node scripts/wait-for-vikunja.ts`), resets it in global setup, and
+   installs Chromium (`actions/cache` on `~/.cache/ms-playwright`, keyed by OS and the installed
+   `@playwright/test` version; `npx playwright install --with-deps chromium` on every run, the
+   browser download skipped on a cache hit). It runs
+   `npm test -- --shard=<n>/<N> --reporter=blob,list`: the same projects as `npm test` (`api`,
+   `setup`, `chromium`, `mocked`), and the command-line reporters replace the config's for that run
+   only, so `playwright.config.ts` is not forked and local `npm test` keeps `list`. `blob` writes
+   the shard's report for `report`; `list` prints each test in the shard's job log. On failure: the stack
+   logs (`docker compose logs --no-color --tail=200`). Always (`if: always()`, also on failure):
+   uploads `blob-report/` (one `report-…-<n>.zip`) as artifact `blob-report-<n>`, kept 1 day.
+   **`setup` runs in every shard** (Playwright runs a dependency in each shard that needs it, and
+   each shard needs its own `.auth/` for its own stack): the merged report lists 90 entries, the 89
+   tests plus `setup` once more.
+3. **`report`** (10 min, `needs: [test]`, `if: always()`): `npm ci` (the exact Playwright version),
+   downloads every `blob-report-*` into `all-blob-reports/`, runs
+   `npx playwright merge-reports --reporter=html,json,github all-blob-reports` (JSON to
+   `merged-report/results.json`; merge-reports reads only the blobs, not `playwright.config.ts`, so
+   no stack and no secrets), writes the job summary with `scripts/ci-report-summary.mjs` (counts,
+   failed and flaky test titles, errors outside tests), and always uploads `playwright-report/` (the
+   merged HTML report, with traces and screenshots) and `merged-report/` as artifact
+   `playwright-report-<run_id>-<attempt>`, kept 7 days.
+4. **`stack`** (the **required check** in the repo ruleset; keep the name): `needs: [lint, test]`,
+   `if: always()`, and fails unless both results are `success`. A failed, cancelled or skipped
+   `lint` or shard fails it; `if: always()` keeps it from being skipped (a skipped required check
+   would count as passed).
+
+**Sharding does not make this suite faster.** Measured on this laptop (2026-12-08, sequential
+shards against one local stack, two rounds): unsharded `npm test` 36.8 / 38.3 s; shard 1/2 10.9 /
+10.1 s, shard 2/2 32.8 / 35.4 s (sum 43.7 / 45.5 s). The split is uneven (shard 1 holds the fast API
+tests), so even in parallel the slowest shard takes about as long as the whole suite, and every shard
+pays its own `npm ci`, browser install and stack start on CI. Sharding exists to keep the pipeline
+scalable as the suite grows and to exercise report merging.
+
+**Secrets in artifacts:** `.auth/` (the UI users' session cookies, JWTs and passwords) is **never**
+uploaded: it sits at the repo root, outside every uploaded path, and every upload lists
+`!**/.auth/**` as a backstop. HAR files stay in `.cache/har/` and are never attached. Traces (inside
+the blobs and the merged HTML report) can record request headers (bearer JWTs) and login bodies of
+the throwaway users; that is accepted because the stack and users exist only for that run.
 
 Job `visual` (separate, not a required check, 15-minute timeout): `npm ci`, secrets, stack up and
-wait as in `stack` (its own stack and data reset), then `npm run test:visual` (the same
+wait as in `test` (its own stack and data reset), then `npm run test:visual` (the same
 `scripts/visual-docker.mjs` as locally, in the pinned Playwright image; no browser on the runner).
 On failure only: stack logs, and an upload of `playwright-report/visual/` and `test-results/visual/`
 (HTML report, expected/actual/diff PNGs) as artifact `visual-<run_id>-<attempt>`, kept 7 days. It
-writes no `.auth/` (no `setup` project); `!**/.auth/**` is listed as a backstop. The `stack` job
+writes no `.auth/` (no `setup` project); `!**/.auth/**` is listed as a backstop. The `test` job
 never runs the visual project (`npm test` lists its projects).
 
 Job `perf` (separate, not a required check, 20-minute timeout): `npm ci`, the same Chromium cache
-and install as `stack`, secrets, stack up and wait, then
+and install as `test`, secrets, stack up and wait, then
 `npm run test:perf -- --reporter=github,html,json` with `PLAYWRIGHT_JSON_OUTPUT_NAME=
 test-results/perf-results.json` (every test's samples, summaries and budgets in one file). Always
 (unless cancelled, so also on success) uploads `playwright-report/` and `test-results/` as artifact
 `perf-<run_id>-<attempt>`, kept 7 days, with `!**/.auth/**` as a backstop (no `setup` project, so
 no `.auth/`). The perf project has no retries, also on CI. k6 is not in CI.
 
-On CI, Playwright uses the `github` and `html` reporters, 2 workers (4 vCPUs shared with one Vikunja,
-one Postgres and Chromium), retries twice and sets `failOnFlakyTests`, so a test that only passes on
-retry fails the run. Traces are recorded `on-first-retry`, screenshots `only-on-failure`, no video.
+On CI (`CI=true`), the config uses the `github` and `html` reporters (the `test` shards replace them
+with `--reporter=blob,list`; `report` produces html, json and github from the blobs), 2 workers per shard
+(4 vCPUs shared with one Vikunja, one Postgres and Chromium), retries twice and sets
+`failOnFlakyTests`, so a test that only passes on retry fails its shard and therefore `stack`. Traces are recorded `on-first-retry`, screenshots `only-on-failure`, no video.
 Locally it uses `list` only, default workers and no retries.
 
 Actions are pinned by full commit SHA with the version in a comment. To update one, take the commit of
