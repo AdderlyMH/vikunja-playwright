@@ -20,6 +20,8 @@
     "test": "playwright test --pass-with-no-tests",
     "spec:types": "openapi-typescript openapi/vikunja-2.8.0.json --default-non-nullable=false -o src/api/generated/schema.d.ts",
     "test:api": "playwright test --project=api",
+    "test:real": "playwright test --project=api --project=chromium",
+    "test:mocked": "playwright test --project=mocked",
     "check:tests": "node scripts/check-test-integrity.mjs"
   },
   "devDependencies": {

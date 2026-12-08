@@ -23,6 +23,8 @@ Spec-vs-reality differences are recorded in `docs/findings.md`.
 | `npm run format`      | Prettier write.                                                                                                                         |
 | `npm test`            | `playwright test --pass-with-no-tests`. Needs the stack up, because global setup runs. `chromium` first runs `setup` (writes `.auth/`). |
 | `npm run test:api`    | `playwright test --project=api`: the API suite only.                                                                                    |
+| `npm run test:real`   | `playwright test --project=api --project=chromium`: everything against the real backend (`setup` runs as a dependency).                 |
+| `npm run test:mocked` | `playwright test --project=mocked`: the mocked UI tests only (`tests/ui/mocked/`, see "Mocked tests").                                  |
 | `npm run check:tests` | Scan `tests/` for `.only(` and for `test.skip/fixme/fail(` without a marker (see Hooks).                                                |
 
 First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SERVICE_SECRET`,
@@ -48,6 +50,11 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   crash loop or an `unhealthy` healthcheck, printing the last 30 log lines.
 - `VIKUNJA_RATELIMIT_NOAUTHLIMIT` is raised to 1000, because the unauthenticated limit (10 per 60 s per
   IP) applies even with `RATELIMIT_ENABLED=false` (Known unknowns #6).
+- `POST /user/token/refresh` has its **own** limit, 60 per window per IP (`X-Ratelimit-Limit: 60`,
+  2026-12-07; config key `ratelimit.tokenrefreshlimit` in the binary, not raised). Every page load
+  refreshes once or twice, so a parallel UI run gets 429s on refresh. Harmless while the JWT is
+  valid (a failed refresh does not log out), but a test that needs a successful refresh must mock it
+  (`session-expiry.spec.ts`) or the limit must be raised.
 - `VIKUNJA_SERVICE_SECRET` is fixed in `.env` so JWTs survive restarts. Changing `.env` requires
   `docker compose up -d --force-recreate`.
 
@@ -121,8 +128,10 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
     with `long_token: true`** (the "Stay logged in" checkbox). An API login sets it too.
   - The frontend calls `POST /api/v2/user/token/refresh` on load and periodically. The refresh token
     **rotates and is single-use**: reusing one returns 401 `code 16002`. Old JWTs stay valid until
-    they expire. A failed refresh does not log the user out, but an expired JWT in localStorage sends
-    the app to `/login` without trying the refresh.
+    they expire. While the JWT in localStorage is still valid, a failed refresh does not log the
+    user out. With an expired JWT the app calls the refresh first: if it succeeds, the user stays
+    logged in; if it fails (e.g. a reused cookie), the app goes to `/login` (checked 2026-12-07 with
+    a forced-expired JWT and a valid or a stale refresh cookie).
   - Other localStorage keys (`API_URL`, `serverClockOffset`, menu state) are UI preferences.
 - Projects: `setup` runs `tests/setup/auth.setup.ts` once per run, serially, after global setup. It
   registers an owner and a member through the API (random passwords from `buildUserCredentials()`),
@@ -138,7 +147,9 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   `test.use({ storageState: { cookies: [], origins: [] } })` and registers its own user through
   `register` (it targets the API base URL, so it works in `chromium`; checked 2026-12-06). Seed
   through `ownerApi`, never through the UI unless the UI is what is tested; share a project with
-  `ownerApi.projectUsers.share`.
+  `ownerApi.projectUsers.share`. For the mocked tests (see "Mocked tests"): `mocks` (route helpers
+  for `page`, cleaned up in teardown), `extraContext`, `isolatedSession`, and the `expectSteady`
+  helper.
 - Page objects (`src/ui/`, import from `src/ui/index.ts`): composition, no inheritance, no
   assertions in actions. Exception: an action may use `expect` as a readiness gate on its own
   input or on the app having applied its save (`TaskDetail.setDescription` waits for an editable,
@@ -146,7 +157,8 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   typed text of their contenteditables; the "applied" gates in "Save waits" below); it never
   asserts the outcome. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
   filters, view links; it composes `TaskDetail` and `KanbanBoard`), `TaskDetail`, `KanbanBoard`,
-  `ShareDialog` (the project's "Share this project" dialog). Every action was checked against the
+  `ShareDialog` (the project's "Share this project" dialog), `Notifications` (toast messages, no
+  actions), `AppShell` (offline screen, page-load counter). Every action was checked against the
   live UI (2026-12-03; `ShareDialog` 2026-12-04), with results confirmed through the API.
 - UI behaviour to know (checked 2026-12-04):
   - Done tasks: ticking a task in the List view saves `done = true` at once, but the row stays
@@ -184,6 +196,13 @@ MutationObserver in a scope before the action and waits until a node with the te
 (short-lived indicators count; it throws at once if the text is already shown). Assert on the
 result for the actions without a wait.
 
+`TaskDetail.rename`, `ProjectTasksPage.addTask` and `toggleDone` take an optional
+`{ expect: { status } | 'aborted' }` for mocked failure tests: the action then uses
+`untilAnswered()`, resolves only on exactly that answer (it throws on any other, including a real
+2xx when the mock did not match) and skips the "applied" gate; readiness gates still run.
+`untilSaved()` is built on the same wait and also throws at once when its request fails at the
+network level.
+
 | Action                                       | Request                                   | 2xx waited?              | Applied gate                                    |
 | -------------------------------------------- | ----------------------------------------- | ------------------------ | ----------------------------------------------- |
 | `ProjectTasksPage.addTask`                   | `POST /api/v2/projects/{id}/tasks/bulk`   | yes (`TASK_BULK_CREATE`) | none                                            |
@@ -214,20 +233,73 @@ the first edit surviving: check every field through `ownerApi` after a reload, i
 Only places in `src/ui/` that are not plain role or label locators, and why (from ARIA snapshots of
 the 2.8.0 UI, 2026-12-03):
 
-| Element                         | Locator                                                                                                                                           | Why                                                                                                                                          |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Login "Stay logged in" (click)  | `getByText('Stay logged in', { exact: true })` (the label)                                                                                        | `check()` on the checkbox reports "did not change its state"; clicking the label works. State is still read from `getByRole('checkbox')`.    |
-| List "Mark '…' as done" (click) | `getByRole('checkbox', { name }).locator('xpath=..')`                                                                                             | The input is `is-sr-only` (0.125 px, clipped), so Playwright sees it as outside the viewport. Its parent `<label>` has only an SVG, no text. |
-| List task row                   | none: task link and checkbox by name                                                                                                              | Rows are `div`s inside `ul.tasks`, with no `listitem` role. Do not build a row locator.                                                      |
-| Kanban card                     | `listitem` with an h3, `hasNot` an h2                                                                                                             | Bucket `listitem`s contain card headings too; excluding items with an h2 (the bucket name) keeps only cards.                                 |
-| Table data row                  | `row` `hasNot` a `columnheader`; one task: `has` its title `link` (exact)                                                                         | The header row is a `row` too. The `#` cell's link is named `#<index>`, so the exact title only matches the Title cell (2026-12-06).         |
-| Login password                  | `getByLabel('Password', { exact: true })`                                                                                                         | The "Show the password" toggle also matches a non-exact label.                                                                               |
-| Task description                | `getByLabel(/^Enter a description/)`                                                                                                              | The tiptap editor is a contenteditable `div` with an `aria-label` but no `textbox` role.                                                     |
-| Description section (gate)      | `getByRole('heading', { name: 'Description', level: 2 }).locator('xpath=..')`                                                                     | Scope for the "Saved!" gate. Not exact: while "Saved!" shows, the heading's name is "Description Saved!" (2026-12-07).                       |
-| Success toast scope (gate)      | `page.locator('body')`                                                                                                                            | The toast renders outside `main`, as a `div` with no role (2026-12-07). Used only as the scope that `untilShown()` watches.                  |
-| Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.    |
-| Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                         |
-| Share dialog "Share" (users)    | `div` that `has` the "Shared with these users" heading and `hasNot` the teams heading, then `getByRole('button', { name: 'Share', exact: true })` | The user and team sections each have a "Share" button with identical markup and no landmark; this scoping matches exactly one section.       |
+| Element                         | Locator                                                                                                                                           | Why                                                                                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Login "Stay logged in" (click)  | `getByText('Stay logged in', { exact: true })` (the label)                                                                                        | `check()` on the checkbox reports "did not change its state"; clicking the label works. State is still read from `getByRole('checkbox')`.     |
+| List "Mark '…' as done" (click) | `getByRole('checkbox', { name }).locator('xpath=..')`                                                                                             | The input is `is-sr-only` (0.125 px, clipped), so Playwright sees it as outside the viewport. Its parent `<label>` has only an SVG, no text.  |
+| List task row                   | none: task link and checkbox by name                                                                                                              | Rows are `div`s inside `ul.tasks`, with no `listitem` role. Do not build a row locator.                                                       |
+| Kanban card                     | `listitem` with an h3, `hasNot` an h2                                                                                                             | Bucket `listitem`s contain card headings too; excluding items with an h2 (the bucket name) keeps only cards.                                  |
+| Table data row                  | `row` `hasNot` a `columnheader`; one task: `has` its title `link` (exact)                                                                         | The header row is a `row` too. The `#` cell's link is named `#<index>`, so the exact title only matches the Title cell (2026-12-06).          |
+| Login password                  | `getByLabel('Password', { exact: true })`                                                                                                         | The "Show the password" toggle also matches a non-exact label.                                                                                |
+| Task description                | `getByLabel(/^Enter a description/)`                                                                                                              | The tiptap editor is a contenteditable `div` with an `aria-label` but no `textbox` role.                                                      |
+| Description section (gate)      | `getByRole('heading', { name: 'Description', level: 2 }).locator('xpath=..')`                                                                     | Scope for the "Saved!" gate. Not exact: while "Saved!" shows, the heading's name is "Description Saved!" (2026-12-07).                        |
+| Success toast scope (gate)      | `page.locator('body')`                                                                                                                            | The toast renders outside `main`, as a `div` with no role (2026-12-07). Used only as the scope that `untilShown()` watches.                   |
+| List empty state                | `getByText('This project is currently empty.')` in `main` (not exact)                                                                             | A plain paragraph with no role that also holds the "Create a task." button, so the text is matched as a substring (2026-12-07).               |
+| Toast message (`Notifications`) | `getByRole('status').filter({ hasText })`                                                                                                         | Toasts sit in a global `role="status"` region outside `main`; the task view also has an empty sr-only status, so filter by text (2026-12-07). |
+| Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.     |
+| Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                          |
+| Share dialog "Share" (users)    | `div` that `has` the "Shared with these users" heading and `hasNot` the teams heading, then `getByRole('button', { name: 'Share', exact: true })` | The user and team sections each have a "Share" button with identical markup and no landmark; this scoping matches exactly one section.        |
+
+## Mocked tests (`tests/ui/mocked/`, `src/ui/mocks.ts`)
+
+- Project `mocked` (`ui/mocked/**/*.spec.ts`, depends on `setup`, owner storage state); `chromium`
+  ignores that folder. Tag the `describe` `{ tag: ['@ui', '@mocked'] }`. The frontend and the seed
+  data are real (seed through `ownerApi`); only API responses are altered with `page.route`.
+- Service workers are blocked in every browser project (`serviceWorkers: 'block'` in
+  `browserUse`): with the app's worker in control, a task PATCH bypassed `page.route` in 5 of 67
+  probe runs (0 of 40 blocked), and `untilSaved()` could miss such a request. The app then logs
+  "Error during service worker registration: TypeError …" on every load; ignore it in any console
+  assertion.
+- Tests import from `src/fixtures/index.ts`, `src/ui` and `src/data` (builders, `uniqueName`) only.
+- Helpers come from the `mocks` fixture: `failWith(route, response)`, `answerWith(route,
+response)` (forced successes), `abortWith(route, code)`, `hold(route)` (`arrived()`,
+  `release()`, `abort()`, instead of sleeps; it holds the request before it reaches the server),
+  `emptyList()`, `goOffline()` (returns the go-online function), `sequence()` (every handled
+  request in order, by route name, to pin an order when a total is timing-dependent). Routes:
+  `API_ROUTES` (`taskPatch`, `taskBulkCreate`, `viewTasks`, `tokenRefresh`). Bodies:
+  `SERVER_ERROR` (F-009), `FORBIDDEN` (captured 403), `LEGACY_401` (F-001), `REFRESH_REJECTED`
+  (401 code 16002, a spent refresh cookie), `tokenResponse(jwt)` (refresh 200), `problem(status,
+detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. Offline screen
+  and reload counter: `AppShell`.
+- `expectSteady(probe, expected)` (fixtures) polls until a value has stayed the same for 5 polls
+  200 ms apart: use it for "nothing was stored / no retry / no toast" after a forced failure, never
+  a single instant check. Retry counts settle about 1 s after the failure.
+- The app refreshes the token once or twice on load (timing-dependent), so never pin a total refresh
+  count; pin the refreshes after each 401 (`sequence()`) and allow 1 or 2 for the load.
+- Other contexts: `extraContext(storageState?)` (project settings, owner state by default, closed in
+  teardown). `isolatedSession({ jwt })`: a fresh user in its own context with its own refresh
+  cookie and its own `mocks`; `jwt: 'expired'` puts `expiredJwt(userId)` (`src/ui/auth-state.ts`:
+  an unsigned token with a past `exp`, which the frontend only decodes) into localStorage. Session
+  tests use it so the shared owner refresh cookie is never consumed.
+- Always assert `mock.calls()`, and pass `{ expect }` to the page-object action, so a mock that
+  never matched fails the test. `remove()` unroutes exactly that mock; the fixture's teardown
+  removes every route, aborts held requests and goes back online, so nothing is left routed.
+- Mocked failures are forced conditions: they show how the UI handles an answer, not that the server
+  sends it (a natural 500 could not be produced on the Postgres stack). Say so in findings.
+- HAR files (`src/ui/har.ts`): `harFile(name)` gives a path in `.cache/har/` (gitignored, not
+  uploaded by CI); `recordApiHar(page, path)` records API v2 only and the file is written when the
+  context closes; `replayApiHar(page, path)` serves API v2 from it, aborts anything not in it
+  (`aborted()` lists those) and stubs the `/api/v2/ws` websocket. Record and replay inside the test
+  in `extraContext()` contexts, change the backend in between (so the test proves the replay is not
+  the live API), and delete the file in a `finally`. Never commit or upload a HAR: it holds bearer
+  JWTs, the refresh-token cookie and a `Set-Cookie` with a new refresh token (pre-commit's JWT
+  pattern would flag it). Never record into `test-results/` (`testInfo.outputPath()`), which CI
+  uploads.
+
+### Phase 5 notes
+
+- The List view's loading state is CSS only (`loader-container is-loading`): no `aria-busy`, no
+  `role="progressbar"`, no status text (2026-12-07). Accessibility check for Phase 5, not a finding.
 
 ## Code rules
 
@@ -311,7 +383,8 @@ diffs cleanly. Our rules live here instead.
 3. Lint, typecheck, format:check, check:tests.
 4. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
 5. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
-6. `npm test`: projects `api`, `setup` and `chromium`. Global setup resets the data once.
+6. `npm test`: projects `api`, `setup`, `chromium` and `mocked`, in one run (one data reset, one
+   HTML report; `test:real`/`test:mocked` are for local use). Global setup resets the data once.
 7. On failure only: `docker compose logs --no-color --tail=200` (both services) in the job log.
 8. Unless the run was cancelled (so on success and on failure): uploads `playwright-report/` and
    `test-results/` (traces, screenshots) as artifact `playwright-<run_id>-<attempt>`, kept 7 days.
@@ -344,6 +417,6 @@ Resolved items keep their numbers, so references elsewhere (for example "Known u
 9. **Resolved:** the 2.8.0 image (uid 1000) crash-loops on fresh root-owned named volumes, so the test container runs as `user: '0:0'`. Since the move to PostgreSQL this applies only to `vikunja-files`. Recheck when the image tag changes.
 10. **Resolved (2026-12-03):** `DELETE /api/v2/test/all` with the raw testing token in `Authorization` returned 200 on the 2.8.0 container (`npm run reset`). `PUT /api/v2/test/{table}` is documented but not yet called.
 11. **Resolved (2026-12-03):** the image has no `sh`, so there is no `curl`, `wget` or shell-based healthcheck. `scripts/wait-for-vikunja.ts` (HTTP wait plus the container crash-loop check) stays the readiness check.
-12. **Open:** UI tests that start more than 600 s after the `setup` project may land on `/login`. All tests share `.auth/owner.json`; the first page load in any context rotates the single-use refresh cookie only in that context, so the others cannot refresh, and an expired JWT redirects to `/login` without a refresh attempt. Not seen yet, because runs are short. If it happens, build a fresh storage state per worker or per test (API login with `long_token`, as in `tests/setup/auth.setup.ts`) instead of the shared file.
+12. **Open (mechanism confirmed 2026-12-07):** UI tests that start more than 600 s after the `setup` project will land on `/login`. All tests share `.auth/owner.json`; the first page load in any browser context rotates the single-use refresh cookie, so every context after the first gets a 401 on refresh (seen in every probe run). That is harmless while the 600 s JWT is valid. `session-expiry.spec.ts` proves the rest with an expired JWT: a successful refresh keeps the user logged in, a rejected one (401, code 16002) ends on `/login`. Its refresh is mocked, because the refresh route's own rate limit (60 per IP) makes a real one unreliable in a parallel run. Still to do (Phase 6), before the suite runs longer than 600 s (sharding, a bigger suite): a fresh storage state per worker (API login with `long_token`, as in `tests/setup/auth.setup.ts` and the `isolatedSession` fixture) instead of the shared file, and a raised refresh limit if those workers refresh for real.
 13. **Open:** whether `mcp__playwright-test__browser_run_code_unsafe` can reach the file system. It is denied in `.claude/settings.json` regardless.
 14. **Resolved (2026-12-04):** yes. `planner_setup_page` with `project: "chromium"` and seed `tests/seed.spec.ts` reported "Running 2 tests using 1 worker", `ok 1 [project=setup] › tests\setup\auth.setup.ts`, then paused at the end of the seed on a fresh project, logged in as the new owner. `.auth/*.json` were rewritten during the call (2026-12-03 23:54 → 2026-12-04 17:30). So the seed always runs against freshly reset data with fresh `.auth/` state.

@@ -3,8 +3,10 @@ import {
   SAVED_INDICATOR,
   TASK_PATCH,
   TASK_SAVED_TOAST,
+  untilAnswered,
   untilSaved,
   untilShown,
+  type SaveOptions,
 } from '../api-wait.ts';
 
 /** Priority labels as the priority select shows them (values 0 to 5). */
@@ -86,11 +88,20 @@ export class TaskDetail {
    * a contenteditable `<h1>`, so the text is checked before Enter (as in `setDescription`). Gate:
    * `document.title` becomes "<title> | Vikunja" only after the app has processed the PATCH response
    * (8-42 ms after it, 2026-12-07); a save sent before that would put the old title back (F-015).
+   *
+   * With `options.expect` (mocked failure tests): resolves once the PATCH got exactly that answer and
+   * throws on any other (also when the mock did not match and the real save succeeded). No "applied"
+   * gate then: a failed rename never changes `document.title` (F-016).
    */
-  async rename(title: string): Promise<void> {
+  async rename(title: string, options: SaveOptions = {}): Promise<void> {
     await this.title.fill(title);
     await expect(this.title).toHaveText(title);
-    await untilSaved(this.page, 'PATCH', TASK_PATCH, () => this.title.press('Enter'));
+    const submit = () => this.title.press('Enter');
+    if (options.expect !== undefined) {
+      await untilAnswered(this.page, 'PATCH', TASK_PATCH, submit, options.expect);
+      return;
+    }
+    await untilSaved(this.page, 'PATCH', TASK_PATCH, submit);
     await expect(this.page).toHaveTitle(`${title} | Vikunja`);
   }
 

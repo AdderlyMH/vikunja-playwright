@@ -10,6 +10,7 @@ import {
   expect,
   type APIRequest,
   type APIRequestContext,
+  type BrowserContext,
   type Page,
   type TestDetailsAnnotation,
 } from '@playwright/test';
@@ -18,7 +19,16 @@ import { createApiClient, type ApiClient, type ApiResponse } from '../api/index.
 import type { RegisterInput } from '../api/clients/auth.ts';
 import type { User } from '../api/contracts.ts';
 import { buildUserCredentials, type UserCredentials } from '../data/builders.ts';
-import { readUiUsers, storageStatePath, type UiUser, type UiUsers } from '../ui/auth-state.ts';
+import {
+  buildStorageState,
+  expiredJwt,
+  readUiUsers,
+  storageStatePath,
+  type StorageState,
+  type UiUser,
+  type UiUsers,
+} from '../ui/auth-state.ts';
+import { createMocks, type Mocks } from '../ui/mocks.ts';
 
 export interface AuthedUser {
   readonly credentials: UserCredentials;
@@ -38,6 +48,23 @@ interface WorkerFixtures {
   memberApi: ApiClient;
 }
 
+/** A browser session of a fresh user, in its own context (see the `isolatedSession` fixture). */
+export interface IsolatedSession {
+  readonly page: Page;
+  readonly username: string;
+  /** A valid JWT of this user (600 s), e.g. for a mocked refresh answer (`tokenResponse()`). */
+  readonly token: string;
+  /** API client for the same user, for seeding. */
+  readonly api: ApiClient;
+  /** Route helpers for `page`, disposed in teardown like the `mocks` fixture. */
+  readonly mocks: Mocks;
+}
+
+export interface IsolatedSessionOptions {
+  /** The JWT put into localStorage. 'expired': an unsigned token with a past `exp` (`expiredJwt`). */
+  readonly jwt: 'valid' | 'expired';
+}
+
 interface TestFixtures {
   /** Authenticated as user A. */
   api: ApiClient;
@@ -51,6 +78,23 @@ interface TestFixtures {
   register: (body: RegisterInput) => Promise<ApiResponse<User>>;
   /** A page logged in as the UI member, in its own browser context (closed after the test). */
   memberPage: Page;
+  /**
+   * Route helpers for `page` (src/ui/mocks.ts), for the mocked tests. Teardown removes every route,
+   * aborts held requests and goes back online, so nothing is left routed or offline.
+   */
+  mocks: Mocks;
+  /**
+   * Opens another browser context with this project's settings (base URL, locale, time zone,
+   * service workers) and the owner's storage state unless another is given. Closed in teardown.
+   */
+  extraContext: (storageState?: string | StorageState) => Promise<BrowserContext>;
+  /**
+   * Registers a fresh user, logs in through the API (`long_token`) and opens a page for them in its
+   * own context with the JWT chosen in `options` and the user's own refresh cookie. Never touches
+   * the shared owner storage state and its single-use refresh cookie (Known unknown 12). Closed in
+   * teardown, with its mocks disposed first.
+   */
+  isolatedSession: (options: IsolatedSessionOptions) => Promise<IsolatedSession>;
 }
 
 function newApiContext(request: APIRequest, token?: string): Promise<APIRequestContext> {
@@ -137,6 +181,72 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     await use(await context.newPage());
     await context.close();
   },
+  mocks: async ({ page }, use) => {
+    const mocks = createMocks(page);
+    try {
+      await use(mocks);
+    } finally {
+      await mocks.dispose();
+    }
+  },
+  extraContext: async ({ browser, baseURL, locale, timezoneId, serviceWorkers }, use) => {
+    const contexts: BrowserContext[] = [];
+    try {
+      await use(async (storageState = storageStatePath('owner')) => {
+        const context = await browser.newContext({
+          ...(baseURL !== undefined && { baseURL }),
+          ...(locale !== undefined && { locale }),
+          ...(timezoneId !== undefined && { timezoneId }),
+          serviceWorkers,
+          storageState,
+        });
+        contexts.push(context);
+        return context;
+      });
+    } finally {
+      // Closing a context that the test already closed is a no-op.
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  },
+  isolatedSession: async ({ playwright, extraContext }, use) => {
+    const apiContexts: APIRequestContext[] = [];
+    const sessionMocks: Mocks[] = [];
+    try {
+      await use(async ({ jwt }) => {
+        // A fresh request context per user, so its cookie jar holds only this user's refresh token.
+        const loginContext = await newApiContext(playwright.request);
+        apiContexts.push(loginContext);
+        const auth = createApiClient(loginContext).auth;
+        const credentials = buildUserCredentials();
+        const user = (await auth.register(credentials)).data();
+        const { token } = (
+          await auth.login({
+            username: credentials.username,
+            password: credentials.password,
+            long_token: true,
+          })
+        ).data();
+        const { cookies } = await loginContext.storageState();
+        const authed = await newApiContext(playwright.request, token);
+        apiContexts.push(authed);
+        const browserToken = jwt === 'expired' ? expiredJwt(user.id) : token;
+        const context = await extraContext(buildStorageState(env.baseUrl, browserToken, cookies));
+        const page = await context.newPage();
+        const mocks = createMocks(page);
+        sessionMocks.push(mocks);
+        return {
+          page,
+          username: credentials.username,
+          token,
+          api: createApiClient(authed),
+          mocks,
+        };
+      });
+    } finally {
+      for (const mocks of sessionMocks) await mocks.dispose();
+      await Promise.all(apiContexts.map((context) => context.dispose()));
+    }
+  },
   api: async ({ userA }, use) => {
     await use(userA.api);
   },
@@ -165,6 +275,71 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 });
 
 export { expect };
+
+/**
+ * Waits until `probe` has returned the same value (compared as JSON) for `samples` consecutive polls,
+ * `intervalMs` apart, and returns that value. For counts whose final value is timing-dependent (the
+ * app refreshes the token once or twice on load): let them settle before the step under test.
+ */
+export async function settledValue<T>(
+  probe: () => Promise<T>,
+  { samples = 5, intervalMs = 200 }: { samples?: number; intervalMs?: number } = {},
+): Promise<T> {
+  let last = '';
+  let lastValue: T | undefined;
+  let steady = 0;
+  await expect
+    .poll(
+      async () => {
+        const value = await probe();
+        const json = JSON.stringify(value);
+        steady = json === last ? steady + 1 : 1;
+        last = json;
+        lastValue = value;
+        return steady >= samples;
+      },
+      {
+        message: 'value to settle',
+        intervals: [intervalMs],
+        timeout: samples * intervalMs + 10_000,
+      },
+    )
+    .toBe(true);
+  return lastValue as T;
+}
+
+/**
+ * Asserts that `probe` keeps returning `expected` (compared as JSON) for `samples` consecutive polls,
+ * `intervalMs` apart: a "stays unchanged" check without sleeps, driven by `expect.poll` intervals.
+ * Any other value is reported as `{ unexpected: <value> }` and the poll fails at its timeout. Use it
+ * for "nothing was stored" checks after a forced failure, where an instant check would prove nothing.
+ */
+export async function expectSteady<T>(
+  probe: () => Promise<T>,
+  expected: T,
+  { samples = 5, intervalMs = 200 }: { samples?: number; intervalMs?: number } = {},
+): Promise<void> {
+  const want = JSON.stringify(expected);
+  let steady = 0;
+  await expect
+    .poll(
+      async () => {
+        const value = await probe();
+        if (JSON.stringify(value) !== want) {
+          steady = 0;
+          return { unexpected: value };
+        }
+        steady++;
+        return steady >= samples ? 'steady' : 'checking';
+      },
+      {
+        message: `expected ${want} to stay unchanged for ${String(samples)} polls`,
+        intervals: [intervalMs],
+        timeout: samples * intervalMs + 5_000,
+      },
+    )
+    .toBe('steady');
+}
 
 /** Annotation that links a test to an entry in docs/findings.md, e.g. `finding('F-001')`. */
 export function finding(id: `F-${string}`): TestDetailsAnnotation {

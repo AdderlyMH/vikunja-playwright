@@ -1,11 +1,58 @@
-import type { Locator, Page, Response } from '@playwright/test';
+import type { Locator, Page, Request, Response } from '@playwright/test';
+
+export type SaveMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/**
+ * What a save request is expected to get: an exact HTTP status, or no response at all because the
+ * request failed at the network level (`route.abort()`, offline).
+ */
+export type ExpectedAnswer = { status: number } | 'aborted';
+
+/**
+ * Options for page-object actions that save. Default: the save must succeed (2xx) and the action
+ * also waits for its "applied" gate. With `expect` (mocked failure tests only) the action waits for
+ * exactly that answer and skips the "applied" gate, because a failed save is never applied.
+ */
+export interface SaveOptions {
+  expect?: ExpectedAnswer;
+}
+
+type Answer = { kind: 'response'; response: Response } | { kind: 'failed'; request: Request };
+
+const describePath = (method: string, url: string): string => `${method} ${new URL(url).pathname}`;
+
+/**
+ * Runs `action` and resolves with the first answer to the request it sends: a response (any status)
+ * or a network-level failure. Both waits are registered before the action starts. Matches on method
+ * and URL pathname only. Times out like `page.waitForResponse` (the context's default timeout).
+ */
+async function waitForAnswer(
+  page: Page,
+  method: SaveMethod,
+  path: RegExp,
+  action: () => Promise<void>,
+): Promise<Answer> {
+  const matches = (request: Request): boolean =>
+    request.method() === method && path.test(new URL(request.url()).pathname);
+  const responded = page
+    .waitForResponse((candidate) => matches(candidate.request()))
+    .then((response): Answer => ({ kind: 'response', response }));
+  const failed = page
+    .waitForEvent('requestfailed', { predicate: matches })
+    .then((request): Answer => ({ kind: 'failed', request }));
+  // The losing wait stays registered until its timeout; keep its rejection from going unhandled.
+  responded.catch(() => undefined);
+  failed.catch(() => undefined);
+  const [answer] = await Promise.all([Promise.race([responded, failed]), action()]);
+  return answer;
+}
 
 /**
  * Runs `action` and resolves only after the API request it sends has answered with a 2xx status.
- * The wait is registered before the action starts (it is created first inside `Promise.all`), so a
- * fast response cannot be missed. Matches on method and URL pathname only, never on a full URL or
- * a query string. A non-2xx answer throws with the method, path and status, instead of hanging
- * until the test timeout.
+ * The wait is registered before the action starts, so a fast response cannot be missed. Matches on
+ * method and URL pathname only, never on a full URL or a query string. A non-2xx answer throws with
+ * the method, path and status, instead of hanging until the test timeout; so does a request that
+ * fails at the network level (before untilAnswered() existed, that one waited for the timeout).
  *
  * Use it for UI actions that save something, so the next step (a reload, a navigation, another
  * edit) cannot race the save: the task view re-renders when a save lands, which closed an open
@@ -13,23 +60,51 @@ import type { Locator, Page, Response } from '@playwright/test';
  */
 export async function untilSaved(
   page: Page,
-  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  method: SaveMethod,
   path: RegExp,
   action: () => Promise<void>,
 ): Promise<Response> {
-  const [response] = await Promise.all([
-    page.waitForResponse(
-      (candidate) =>
-        candidate.request().method() === method && path.test(new URL(candidate.url()).pathname),
-    ),
-    action(),
-  ]);
-  if (!response.ok()) {
+  const answer = await waitForAnswer(page, method, path, action);
+  if (answer.kind === 'failed') {
     throw new Error(
-      `${method} ${new URL(response.url()).pathname} answered ${String(response.status())}`,
+      `${describePath(method, answer.request.url())} failed: ${answer.request.failure()?.errorText ?? 'unknown error'}`,
     );
   }
-  return response;
+  if (!answer.response.ok()) {
+    throw new Error(
+      `${describePath(method, answer.response.url())} answered ${String(answer.response.status())}`,
+    );
+  }
+  return answer.response;
+}
+
+/**
+ * Like `untilSaved`, but for a save that is expected to fail in a mocked test: resolves only if the
+ * request gets exactly `expected` (that status, or a network-level failure for `'aborted'`), and
+ * throws on any other answer. So a mock that never matched (the real backend answered 200) fails the
+ * test here instead of passing silently. Returns the response, or null for `'aborted'`.
+ */
+export async function untilAnswered(
+  page: Page,
+  method: SaveMethod,
+  path: RegExp,
+  action: () => Promise<void>,
+  expected: ExpectedAnswer,
+): Promise<Response | null> {
+  const answer = await waitForAnswer(page, method, path, action);
+  const wanted =
+    expected === 'aborted' ? 'a network-level failure' : `HTTP ${String(expected.status)}`;
+  if (answer.kind === 'failed') {
+    if (expected === 'aborted') return null;
+    throw new Error(
+      `${describePath(method, answer.request.url())} failed (${answer.request.failure()?.errorText ?? 'unknown error'}), expected ${wanted}`,
+    );
+  }
+  const status = answer.response.status();
+  if (expected !== 'aborted' && status === expected.status) return answer.response;
+  throw new Error(
+    `${describePath(method, answer.response.url())} answered ${String(status)}, expected ${wanted} (is the mock matching?)`,
+  );
 }
 
 let shownWatchers = 0;

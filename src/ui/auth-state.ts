@@ -6,8 +6,9 @@
  * - `vikunja_refresh_token`: an httpOnly cookie, one per path (`/api/v1/user/token/refresh` and
  *   `/api/v2/user/token/refresh`), 3 days, or 30 days with `long_token: true` ("Stay logged in").
  *   It rotates on every refresh and is single-use: reusing it returns 401 (code 16002).
- * - The frontend calls `POST /api/v2/user/token/refresh` on load and stays logged in when that fails,
- *   but an expired JWT in localStorage sends it to /login without trying the refresh.
+ * - The frontend calls `POST /api/v2/user/token/refresh` on load and stays logged in when that fails
+ *   while the JWT is still valid. With an expired JWT it tries the refresh first and goes to /login
+ *   only if the refresh fails (checked 2026-12-07).
  *
  * Everything under `.auth/` is gitignored. The users are random and wiped by the next run's reset.
  */
@@ -46,6 +47,18 @@ export function readUiUsers(): UiUsers {
       { cause: error },
     );
   }
+}
+
+/**
+ * An unsigned, JWT-shaped token for `userId` whose `exp` lies `secondsAgo` in the past. The frontend
+ * only decodes the token to read `exp` (it never verifies the signature), so in localStorage this
+ * makes it treat the session as expired and call `POST /user/token/refresh` first (checked
+ * 2026-12-07). The API rejects it with 401, which is fine: it is never meant to reach the API.
+ */
+export function expiredJwt(userId: number, secondsAgo = 3600): string {
+  const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const exp = Math.floor(Date.now() / 1000) - secondsAgo;
+  return `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ id: userId, exp, type: 1 })}.${part({ unsigned: true })}`;
 }
 
 export type StorageState = Exclude<BrowserContextOptions['storageState'], string | undefined>;

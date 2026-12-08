@@ -14,23 +14,31 @@ Severity: **High** = data loss or server error in normal use. **Medium** = a cli
 the spec would break. **Low** = surprising but easy to handle. **Info** = undocumented behaviour,
 recorded so the tests can pin it.
 
-| ID              | Endpoint                                  | Summary                                                                                               | Severity | Covered by                                                             |
-| --------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------- |
-| [F-001](#f-001) | any protected route, no or bad token      | 401 body is `{code, message}` with `application/json`, not problem+json                               | Medium   | `auth.spec.ts`, `contracts.spec.ts`                                    |
-| [F-002](#f-002) | `POST /login`                             | Wrong password returns 403, not 401                                                                   | Low      | `auth.spec.ts`                                                         |
-| [F-003](#f-003) | `POST /register`                          | Email is required but not documented; the error message names the wrong fields                        | Low      | builders (always send email)                                           |
-| [F-004](#f-004) | `PUT /projects/{id}`                      | Project PUT keeps omitted fields; it does not replace (task PUT does)                                 | Medium   | `projects.spec.ts`, `tasks.spec.ts`                                    |
-| [F-005](#f-005) | `PUT /tasks/{task}/labels/bulk`           | Response echoes stub labels (empty title, zero dates, `created_by: null`)                             | Medium   | `labels.spec.ts`, `contracts.spec.ts`                                  |
-| [F-006](#f-006) | `DELETE /tasks/{task}/labels/{label}`     | Detaching a label that is not attached returns 403, not 404                                           | Low      | `labels.spec.ts`                                                       |
-| [F-007](#f-007) | `GET` after `DELETE` of a project or task | 404 with undocumented codes 3018 / 4040 ("in the trash")                                              | Info     | `projects.spec.ts`, `tasks.spec.ts`                                    |
-| [F-008](#f-008) | task responses                            | Unset dates are `0001-01-01T00:00:00Z`, not null or absent; `due_date: null` clears to that           | Low      | `tasks.spec.ts`                                                        |
-| [F-009](#f-009) | `POST /register`                          | **SQLite backend only:** registration returns 500 while another write runs                            | Low      | `scripts/repro/f-009.ts` (not reproducible on the Postgres test stack) |
-| [F-010](#f-010) | project and task routes as another user   | Always 403; bodies are inconsistent                                                                   | Info     | `permissions.spec.ts`                                                  |
-| [F-011](#f-011) | `POST /projects/{project}/tasks`          | **SQLite backend only:** concurrent task creates in one project return 500                            | Low      | `scripts/repro/f-011.ts` (not reproducible on the Postgres test stack) |
-| [F-012](#f-012) | `POST /register`, `POST /login`           | Unauthenticated rate limit (429) applies with `RATELIMIT_ENABLED=false`                               | Info     | CLAUDE.md Known unknowns #6                                            |
-| [F-013](#f-013) | `POST /projects` (create responses)       | Create returns nanosecond timestamps and zero-time `owner` dates; reads return seconds and real dates | Low      | `projects.spec.ts`                                                     |
-| [F-014](#f-014) | `PUT /tasks/{task}`                       | Response has `created_by: null` and zero `created`; the stored task has both                          | Medium   | `tasks.spec.ts`                                                        |
-| [F-015](#f-015) | **UI behaviour:** task view saves         | Each save sends the whole task from a stale in-memory copy; a quick second save undoes the first      | Medium   | `edit-title-description.spec.ts`, `edit-priority-due-date.spec.ts`     |
+| ID              | Endpoint                                           | Summary                                                                                                      | Severity | Covered by                                                             |
+| --------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | -------- | ---------------------------------------------------------------------- |
+| [F-001](#f-001) | any protected route, no or bad token               | 401 body is `{code, message}` with `application/json`, not problem+json                                      | Medium   | `auth.spec.ts`, `contracts.spec.ts`                                    |
+| [F-002](#f-002) | `POST /login`                                      | Wrong password returns 403, not 401                                                                          | Low      | `auth.spec.ts`                                                         |
+| [F-003](#f-003) | `POST /register`                                   | Email is required but not documented; the error message names the wrong fields                               | Low      | builders (always send email)                                           |
+| [F-004](#f-004) | `PUT /projects/{id}`                               | Project PUT keeps omitted fields; it does not replace (task PUT does)                                        | Medium   | `projects.spec.ts`, `tasks.spec.ts`                                    |
+| [F-005](#f-005) | `PUT /tasks/{task}/labels/bulk`                    | Response echoes stub labels (empty title, zero dates, `created_by: null`)                                    | Medium   | `labels.spec.ts`, `contracts.spec.ts`                                  |
+| [F-006](#f-006) | `DELETE /tasks/{task}/labels/{label}`              | Detaching a label that is not attached returns 403, not 404                                                  | Low      | `labels.spec.ts`                                                       |
+| [F-007](#f-007) | `GET` after `DELETE` of a project or task          | 404 with undocumented codes 3018 / 4040 ("in the trash")                                                     | Info     | `projects.spec.ts`, `tasks.spec.ts`                                    |
+| [F-008](#f-008) | task responses                                     | Unset dates are `0001-01-01T00:00:00Z`, not null or absent; `due_date: null` clears to that                  | Low      | `tasks.spec.ts`                                                        |
+| [F-009](#f-009) | `POST /register`                                   | **SQLite backend only:** registration returns 500 while another write runs                                   | Low      | `scripts/repro/f-009.ts` (not reproducible on the Postgres test stack) |
+| [F-010](#f-010) | project and task routes as another user            | Always 403; bodies are inconsistent                                                                          | Info     | `permissions.spec.ts`                                                  |
+| [F-011](#f-011) | `POST /projects/{project}/tasks`                   | **SQLite backend only:** concurrent task creates in one project return 500                                   | Low      | `scripts/repro/f-011.ts` (not reproducible on the Postgres test stack) |
+| [F-012](#f-012) | `POST /register`, `POST /login`                    | Unauthenticated rate limit (429) applies with `RATELIMIT_ENABLED=false`                                      | Info     | CLAUDE.md Known unknowns #6                                            |
+| [F-013](#f-013) | `POST /projects` (create responses)                | Create returns nanosecond timestamps and zero-time `owner` dates; reads return seconds and real dates        | Low      | `projects.spec.ts`                                                     |
+| [F-014](#f-014) | `PUT /tasks/{task}`                                | Response has `created_by: null` and zero `created`; the stored task has both                                 | Medium   | `tasks.spec.ts`                                                        |
+| [F-015](#f-015) | **UI behaviour:** task view saves                  | Each save sends the whole task from a stale in-memory copy; a quick second save undoes the first             | Medium   | `edit-title-description.spec.ts`, `edit-priority-due-date.spec.ts`     |
+| [F-016](#f-016) | **UI behaviour:** failed task saves                | After a failed save the heading keeps the rejected title; the tab title and the stored task keep the old one | Low      | `save-failures.spec.ts` (mocked)                                       |
+| [F-017](#f-017) | **UI behaviour:** List view task load              | A failed task list (500, or 401 with a rejected refresh) shows "This project is currently empty."            | Medium   | `list-failures.spec.ts` (mocked)                                       |
+| [F-018](#f-018) | **UI behaviour:** save in flight, connection drops | The edit is lost without an error: no toast, the old value comes back, nothing is retried                    | Medium   | `offline.spec.ts` (mocked)                                             |
+| [F-019](#f-019) | **UI behaviour:** dead session                     | 401 with a rejected refresh never sends the user to `/login`; every action fails with the raw API message    | Low      | `list-failures.spec.ts` (mocked)                                       |
+
+19 findings: 0 High, 7 Medium, 9 Low, 3 Info. F-015 to F-019 are UI behaviour of the 2.8.0 frontend;
+F-016 to F-019 were observed with failures **forced** through `page.route` or offline mode (see each
+entry).
 
 ---
 
@@ -387,3 +395,123 @@ so the tests check every field through the API after a reload.
 Chromium). It types a description, wraps the page's `fetch` so that Save is clicked the moment the
 rename's PATCH response resolves, renames the task, then prints both PATCH bodies and the stored task:
 the second PATCH carries the old title, and the stored title is the old one.
+
+## F-016
+
+**UI behaviour** (the 2.8.0 frontend, not the API). Observed 2026-12-07.
+**Endpoint:** `PATCH /api/v2/tasks/{id}` (rename in the task view), `POST /api/v2/projects/{id}/tasks/bulk`
+(List view "Add a task…").
+**Spec says:** nothing about the UI.
+**Actual:** when a rename fails (500, 403, or a network error), the task view:
+
+- keeps the **rejected title in the heading** (`h1` "Title"), with nothing marking it as unsaved once
+  the error toast (about 11 s) is gone;
+- keeps the **old title** in `document.title` ("<old> | Vikunja") and in the stored task;
+- sends the **old title** with the next save of another field (priority), so the rejected text is
+  silently dropped; a reload shows the old title;
+- shows the error toast **twice** ("Error unexpected error occurred ×2") for one failed PATCH, while a
+  failed create (bulk POST 500) and a failed toggle-done (PATCH 500) show it once.
+
+The toast messages are the API's `detail` ("unexpected error occurred", "You don't have the
+permission to see this") or the browser's "Failed to fetch" for a network error. A failed create
+handles the failure well: the text box keeps the title, no task is listed, and Enter again creates
+exactly one task.
+
+**How it was observed:** the failures were **forced with `page.route`**: the request was answered
+with the API's real 500 body (F-009), the 403 body captured from a real non-owner PATCH (F-010), or
+aborted. A natural 500 could not be produced on the Postgres test stack. So this shows how the UI
+handles a failed save when one happens (an overloaded server, an expired permission, a dropped
+connection), not how often the server fails. Service workers are blocked in these runs (see
+CLAUDE.md "Mocked tests"), so the route sees every request.
+**Severity:** Low. Nothing wrong is stored, and an error toast does show; but the heading misleads
+the user about what was saved until a reload, and it only matters when a save fails, which is rare.
+
+**Reproduce:** `node scripts/repro/f-016.ts` (needs a browser: it uses the local Playwright
+Chromium). It renames a task with the PATCH forced to 500 and prints the heading, `document.title`,
+the stored title and the toast; then saves a priority without the mock and prints the title that PATCH
+sent; then forces a create and a toggle-done to 500 and prints their toasts.
+
+## F-017
+
+**UI behaviour** (the 2.8.0 frontend, not the API). Observed 2026-12-07.
+**Endpoint:** `GET /api/v2/projects/{id}/views/{view}/tasks`, as the List view loads it.
+**Spec says:** nothing about the UI.
+**Actual:** when the List view's task request fails, the app retries it once after about 1 s; when the
+retry fails too, it shows an error toast **and the empty state "This project is currently empty." with
+a "Create a task." button**, for a project that has tasks:
+
+- 500 → toast "Error unexpected error occurred ×2" plus the empty state;
+- 401 with every token refresh rejected (a dead session, see F-019) → toast "Error missing, malformed,
+  expired or otherwise invalid token provided ×2" plus the empty state.
+
+While the request is only slow, the empty state is **not** shown (the view waits with a CSS-only
+spinner), and a successful empty answer shows the same empty state correctly. Switching to another
+view and back reloads the list and shows the tasks again.
+**How it was observed:** the failures were **forced with `page.route`**: the request was answered with
+the API's real 500 body (F-009) or the auth middleware's real 401 body (F-001), and the refresh with
+the real 401 for a spent cookie (code 16002). A natural 500 could not be produced on the Postgres test
+stack, so how often the server fails this request is not verified; this shows only what the UI does
+when it does.
+**Severity:** Medium. The page tells the user that their project is empty, which invites duplicate
+tasks or the belief that data was lost; a toast appears, but it disappears after about 11 s while the
+empty state stays. Any failed list load (server error, dead session) triggers it.
+
+**Reproduce:** `node scripts/repro/f-017.ts` (needs a browser). It creates a project with two tasks,
+opens its List view once with the task list forced to 500 and once with a forced 401 plus a rejected
+refresh, and prints whether the empty state is shown, the task link count, the list calls (2: one
+retry) and the toast.
+
+## F-018
+
+**UI behaviour** (the 2.8.0 frontend, not the API). Observed 2026-12-07.
+**Endpoint:** `PATCH /api/v2/tasks/{id}` (rename in the task view).
+**Spec says:** nothing about the UI.
+**Actual:** when the connection drops while a title save is in flight, the edit is **lost without an
+error**: the app shows "You are offline." while offline; when the connection is back, the task view
+shows the **old** title again, no error toast is shown (not even a short-lived one), the save is not
+retried, and the stored title is unchanged. Reproduced in 20 of 20 rounds (10 with
+`internetdisconnected`, 10 with `connectionreset`).
+
+A save that fails while the connection is up (500, 403, `route.abort('failed')`) does show an error
+toast (F-016); only the offline case is silent.
+**How it was observed:** **forced**: the PATCH was held at `page.route` before it reached the server,
+the browser context was put offline (`context.setOffline(true)`), and the held request was aborted
+with a network error code; then the context went back online. A real outage, flaky Wi-Fi or a
+mobile connection were not tested, and neither was a request that had already reached the server
+when the connection dropped (then the server may have stored it).
+**Severity:** Medium. The user's edit is gone and nothing says so (the revert to the old title is the
+only hint). It needs the connection to drop during the short window of a save, which is rare on a
+desktop but plausible on mobile.
+
+**Reproduce:** `node scripts/repro/f-018.ts [rounds=10]` (needs a browser). Each round renames a task
+with the PATCH held, goes offline, aborts the held request, goes back online and prints the error
+toasts counted, the heading, the stored title and the PATCHes sent after reconnecting, once per abort
+code. It prints REPRODUCED when at least 80 % of the rounds lose the edit silently.
+
+## F-019
+
+**UI behaviour** (the 2.8.0 frontend, not the API). Observed 2026-12-07.
+**Endpoint:** any API call that answers 401 while `POST /api/v2/user/token/refresh` also answers 401.
+**Spec says:** nothing about the UI.
+**Actual:** with a dead session (the JWT in localStorage is still unexpired, but the API answers 401
+and the refresh is rejected), the app **stays on the page** and never goes to `/login`:
+
+- a 401 on the List view's task list → one refresh after each 401, one retry of the list, then the
+  raw message "missing, malformed, expired or otherwise invalid token provided ×2" and the empty
+  state (F-017);
+- a 401 on a save (toggle done) → one refresh, the checkbox is unticked again, the same raw message;
+  the save is not retried.
+
+Every further action fails the same way until the user reloads or logs in by hand. By contrast, an
+**expired** JWT in localStorage with a rejected refresh does go to `/login` (checked by
+`session-expiry.spec.ts`).
+**How it was observed:** **forced with `page.route`**: the 401s are the real bodies (F-001 for the
+data call, code 16002 for the refresh). A session that dies naturally while its JWT is still valid
+(a server-side logout, a changed service secret, a revoked token) was not reproduced.
+**Severity:** Low. Nothing is stored wrongly and an error shows; but the message is technical and
+nothing leads the user to log in again. It needs the session to die while the 600 s JWT is still
+valid, which is uncommon.
+
+**Reproduce:** `node scripts/repro/f-019.ts` (needs a browser). It opens a project with the task list
+forced to 401, then ticks a task with its PATCH forced to 401, both with the refresh rejected, and
+prints the URL after the toast (plus 3 s), the refresh calls and the toast.
