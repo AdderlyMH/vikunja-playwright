@@ -1,6 +1,6 @@
 import { buildProject, buildTask } from '../../../src/data/builders.ts';
 import { uniqueName } from '../../../src/data/unique.ts';
-import { expect, finding, test } from '../../../src/fixtures/index.ts';
+import { expect, expectSteady, finding, test } from '../../../src/fixtures/index.ts';
 import {
   API_ROUTES,
   FORBIDDEN,
@@ -108,10 +108,14 @@ test.describe('Save failures', { tag: ['@ui', '@mocked'] }, () => {
     await tasksPage.addTask(title, { expect: { status: 500 } });
     expect(mock.calls()).toBe(1);
 
-    // 3. [UI] The error toast shows, the text box keeps the title and no task is listed.
+    // 3. [UI] The error toast shows and the text box keeps the title; the project stays without
+    //    tasks through the check window (polled through the API).
     await expect(notifications.message('unexpected error occurred')).toBeVisible();
     await expect(tasksPage.newTask).toHaveValue(title);
-    await expect(tasksPage.task(title)).toBeHidden();
+    await expectSteady(
+      async () => (await ownerApi.tasks.listInProject(project.id)).data().items?.length ?? 0,
+      0,
+    );
 
     // 4. [UI] Without the mock, submitting the kept title creates exactly one task.
     await mock.remove();
