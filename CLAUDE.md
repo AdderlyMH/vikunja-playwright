@@ -158,8 +158,10 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   asserts the outcome. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
   filters, view links; it composes `TaskDetail` and `KanbanBoard`), `TaskDetail`, `KanbanBoard`,
   `ShareDialog` (the project's "Share this project" dialog), `Notifications` (toast messages, no
-  actions), `AppShell` (offline screen, page-load counter). Every action was checked against the
-  live UI (2026-12-03; `ShareDialog` 2026-12-04), with results confirmed through the API.
+  actions), `AppShell` (offline screen, page-load counter, loading semantics), `RegisterPage`
+  (only for the axe scan), `Keyboard` (every key press of the keyboard tests, `tabTo()`, the
+  focused element). Every action was checked against the live UI (2026-12-03; `ShareDialog`
+  2026-12-04; `Keyboard` 2026-12-07), with results confirmed through the API.
 - UI behaviour to know (checked 2026-12-04):
   - Done tasks: ticking a task in the List view saves `done = true` at once, but the row stays
     visible with its checkbox checked (still there after 12 s). It is hidden (view filter
@@ -249,6 +251,12 @@ the 2.8.0 UI, 2026-12-03):
 | Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.     |
 | Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                          |
 | Share dialog "Share" (users)    | `div` that `has` the "Shared with these users" heading and `hasNot` the teams heading, then `getByRole('button', { name: 'Share', exact: true })` | The user and team sections each have a "Share" button with identical markup and no landmark; this scoping matches exactly one section.        |
+| Share dialog "Share" (teams)    | the mirror of the users section: `has` the teams heading, `hasNot` the users heading                                                              | Same reason; used for the keyboard Tab order (2026-12-07).                                                                                    |
+| Login form (ARIA snapshot)      | `#loginform` in `main`                                                                                                                            | The form has no role or name of its own (a `form` without a name is not a landmark); its stable id is the only handle (2026-12-07).           |
+| Task header (ARIA snapshot)     | `getByRole('heading', { name: 'Title', level: 1 }).locator('xpath=..')` (`div.heading`)                                                           | The "#<index>" button and the h1 share a parent with no role or landmark (2026-12-07).                                                        |
+| List loading state              | `main.locator('.loader-container.is-loading')`                                                                                                    | The loading state is CSS only: no `aria-busy`, no progressbar/status role, no text (F-030, 2026-12-07).                                       |
+| Busy regions (`AppShell`)       | `page.locator('[aria-busy="true"]')`                                                                                                              | `aria-busy` is a state, not a role, so no role query finds it. Used to assert that nothing is marked busy (F-030).                            |
+| Focused element (`Keyboard`)    | `page.locator(':focus')`, `scope.locator(':focus')`                                                                                               | Playwright has no role query for focus. Matches nothing while focus is on the document or has left the page (2026-12-07).                     |
 
 ## Mocked tests (`tests/ui/mocked/`, `src/ui/mocks.ts`)
 
@@ -296,10 +304,51 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
   pattern would flag it). Never record into `test-results/` (`testInfo.outputPath()`), which CI
   uploads.
 
-### Phase 5 notes
+## Accessibility tests (`src/a11y/`, `tests/ui/a11y/`)
 
-- The List view's loading state is CSS only (`loader-container is-loading`): no `aria-busy`, no
-  `role="progressbar"`, no status text (2026-12-07). Accessibility check for Phase 5, not a finding.
+- Run them with `npx playwright test tests/ui/a11y --project=chromium` (project `chromium`, real
+  backend, tag `{ tag: ['@ui', '@a11y'] }`). Scanner: `@axe-core/playwright` **4.14.1** (axe-core
+  4.14.1, MPL-2.0), pinned exactly; tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`, `wcag22aa`,
+  `best-practice` (`AXE_TAGS`).
+- Helper (`src/a11y/index.ts`, not `src/ui`, because it asserts): `scan(page, { scope? })` waits until
+  no finite CSS animation or transition runs (the task view fades its Priority and Due Date columns
+  in; infinite ones such as the spinner are ignored), runs axe on the page or on one element, and
+  returns plain data (rule id, impact, WCAG tags, node count, first target per node, help URL,
+  failure summaries, and the "needs review" counts). `expectViolations(scan, known)`, with `known`
+  = rule id → `{ finding: 'F-0xx' | ['F-0xx', …], nodes }`, adds a `finding()` annotation per finding,
+  attaches the scan as JSON (`axe <path>`), and fails unless the violations match `known` exactly.
+  A list of findings is for a rule that hits two components in one scan (task view contrast: F-020
+  and F-021). "Needs review" results are attached, never asserted.
+- Reading a failure: the message lists one line per difference. `new:` a violation not in `known`
+  (with an example target and the rule's help URL; the attachment has every node's HTML and axe's
+  summary); `worse:` more nodes than recorded; `partly fixed:` fewer nodes; `fixed:` a recorded
+  violation is gone. Node counts must match exactly, in both directions.
+- Adding a known violation: confirm it in 3 of 3 runs, write the finding (rule, WCAG criterion, axe
+  impact, where, nodes, user impact, severity, a `scripts/repro/f-0xx.ts` that prints REPRODUCED;
+  `scripts/repro/lib-browser.ts` has `runAxeRepro()`), then add it to `known` in every state that shows
+  it. Removing one (the app fixed it): the test fails with `fixed:`; delete the entry from `known`
+  and close the finding in `docs/findings.md`.
+- Exclusions: none. No rule is disabled and no element excluded; the probe found no axe false
+  positive. Only a proven false positive may be excluded, with the narrowest selector, the reason in
+  a comment in `src/a11y/index.ts` **and** here. Never `disableRules`.
+- Scans of logged-in states run as a fresh user (`isolatedSession`): the shared owner collects every
+  project of the run, and the sidebar is part of each whole-page scan. Seeds are fixed, because layout
+  changes the result: with a 4th task the List page scrolls, and axe reports the sidebar contrast
+  (F-021) as "needs review" instead of a violation (the Table and Kanban views always scroll).
+- Scanned states (all identical in 3 of 3 probe runs on rule ids, impacts and node counts,
+  2026-12-07): login, register, List with 3 tasks, Table, Kanban, task detail (description, priority,
+  due date), share dialog, Filters dialog, empty project, offline screen, List while its task request
+  is held (spinner shown; the one mock, `mocks.hold`). **No state was unstable.** Node targets
+  differed between runs only by project ids in sidebar links and, before the animation wait, by a
+  Vue transition class in the task view.
+- ARIA snapshots (`aria-snapshots.spec.ts`): small regions only (login form, List empty state, task
+  header plus the Priority combobox and the done button, share dialog), regex for titles and indexes.
+- Keyboard (`keyboard.spec.ts`): "Add a task…" is autofocused on load; Enter creates the task and
+  keeps focus in the text box; Tab order to the new task is magic-prefix help → done checkbox → link.
+  The share dialog is a native modal `<dialog>`: focus moves to "Close dialog", Tab cycles its 7
+  controls and, after "Cancel", leaves the page (Chrome's browser UI; `Keyboard.focused` matches
+  nothing) instead of reaching the page behind. Focus after a view change is F-031.
+- Loading (`loading-state.spec.ts`): the List's loading state is not exposed (F-030).
 
 ## Code rules
 
