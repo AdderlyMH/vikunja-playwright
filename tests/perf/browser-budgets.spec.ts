@@ -169,8 +169,8 @@ test.describe('Browser load budgets', () => {
     ).data();
     // First render = the task title (h1), as measured for the budget. The description appears
     // about 200 ms later: its editor chunk (TipTap, 108 KB) loads only after the task response.
-    // Each load's requests to the task (any method) are recorded: on CI some loads had a second
-    // matching entry, not reproduced locally (CLAUDE.md "Performance tests", known anomaly).
+    // Each load's requests to the task (any method) are recorded: on CI some loads send an
+    // identical second GET, cause unknown (CLAUDE.md "Performance tests", known anomaly).
     const requests = { path: TASK_PATH, loads: [] as string[][] };
     const rows = await coldLoads(
       () => coldContext(token),

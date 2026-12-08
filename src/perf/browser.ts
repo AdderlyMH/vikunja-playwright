@@ -21,10 +21,11 @@ export interface LoadMetrics {
   /** Navigation start → first node containing `renderText` added, ms. */
   readonly firstRender: number;
   /**
-   * Last response of the view's API request (`apiPath`) → first render, ms. NaN without one. On CI
-   * the detail loads with two matching entries were exactly the ones below zero; the second request
-   * was not reproduced locally, even with 6× CPU throttling (CLAUDE.md "Performance tests"). The
-   * detail test records each load's request methods (`logApiRequests`) to tell what it is.
+   * First response of the view's API request (`apiPath`) → first render, ms. NaN without one. The
+   * first, not the last: on CI the detail page sometimes sends an identical second GET after it has
+   * rendered from the first (cause unknown, never a write), and timing from that one went negative
+   * (CLAUDE.md "Performance tests"). `apiResponses` counts the matches; the detail test also logs
+   * each request (`logApiRequests`).
    */
   readonly apiToRender: number;
   /** How many resource entries matched `apiPath` (expected: 1). */
@@ -111,7 +112,7 @@ export async function readLoadMetrics(page: Page): Promise<LoadMetrics> {
       bytes: (nav?.encodedBodySize ?? 0) + resources.reduce((sum, r) => sum + r.encodedBodySize, 0),
       requests: resources.length + 1,
       firstRender: state.firstRender,
-      apiToRender: apiEnds.length === 0 ? Number.NaN : state.firstRender - Math.max(...apiEnds),
+      apiToRender: apiEnds.length === 0 ? Number.NaN : state.firstRender - Math.min(...apiEnds),
       apiResponses: apiEnds.length,
     };
   });
