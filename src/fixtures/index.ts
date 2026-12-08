@@ -95,6 +95,13 @@ interface TestFixtures {
    * teardown, with its mocks disposed first.
    */
   isolatedSession: (options: IsolatedSessionOptions) => Promise<IsolatedSession>;
+  /**
+   * A new browser context with this project's settings and a cold cache (perf tests: one per load).
+   * With `token`, that JWT is in localStorage and there is no refresh cookie: the app's load-time
+   * refresh then fails (401), which is harmless while the JWT is valid (CLAUDE.md "UI test layer").
+   * Closed in teardown.
+   */
+  coldContext: (token?: string) => Promise<BrowserContext>;
 }
 
 function newApiContext(request: APIRequest, token?: string): Promise<APIRequestContext> {
@@ -246,6 +253,15 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       for (const mocks of sessionMocks) await mocks.dispose();
       await Promise.all(apiContexts.map((context) => context.dispose()));
     }
+  },
+  coldContext: async ({ extraContext }, use) => {
+    await use((token) =>
+      extraContext(
+        token === undefined
+          ? { cookies: [], origins: [] }
+          : buildStorageState(env.baseUrl, token, []),
+      ),
+    );
   },
   api: async ({ userA }, use) => {
     await use(userA.api);

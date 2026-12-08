@@ -54,10 +54,28 @@ export default tseslint.config(
     rules: { 'no-restricted-properties': 'off' },
   },
 
+  // k6 scripts (perf/k6/, own tsconfig with @types/k6, no Node). @types/k6 declares scenario
+  // options as classes (BaseScenario), but k6 only takes plain object literals, the documented
+  // usage; this rule would reject every scenario.
+  {
+    files: ['perf/k6/**/*.ts'],
+    rules: { '@typescript-eslint/no-unsafe-class-instance-assignment': 'off' },
+  },
+
   // Playwright rules for tests.
   {
     files: ['tests/**/*.ts'],
     ...playwright.configs['flat/recommended'],
+  },
+  {
+    files: ['tests/**/*.ts'],
+    rules: {
+      // Helpers that wrap `expect` (src/perf, src/a11y) count as assertions.
+      'playwright/expect-expect': [
+        'warn',
+        { assertFunctionNames: ['expectWithinBudget', 'expectViolations'] },
+      ],
+    },
   },
 
   prettier,

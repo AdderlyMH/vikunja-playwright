@@ -133,6 +133,12 @@ export interface Mocks {
    * a sleep: assert the loading state while held, then release.
    */
   hold(route: ApiRoute): Promise<HeldRoute>;
+  /**
+   * Holds every matching request for `ms`, then sends it to the real backend unchanged. Only for the
+   * perf sanity test that proves a measurement reacts to a slow API (the timer lives in the route
+   * handler, never in a test).
+   */
+  delay(route: ApiRoute, ms: number): Promise<MockedRoute>;
   /** Sends the request to the real backend and returns its page with no items (`items: []`). */
   emptyList(route?: ApiRoute): Promise<MockedRoute>;
   /** Puts the browser context offline; returns the function that goes back online. */
@@ -215,6 +221,12 @@ export function createMocks(page: Page): Mocks {
         abort: (code) => settle((intercepted) => intercepted.abort(code)),
       };
     },
+
+    delay: (route, ms) =>
+      install(route, async (intercepted) => {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        await intercepted.fallback();
+      }),
 
     emptyList: (route = API_ROUTES.viewTasks) =>
       install(route, async (intercepted) => {
