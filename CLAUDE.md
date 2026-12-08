@@ -590,7 +590,7 @@ runs on `main` are never cancelled; `permissions: contents: read` at the top and
 The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
 
 1. **`lint`** (10 min): `npm ci`, lint, typecheck, format:check, check:tests. No stack, no browser.
-2. **`test`** (15 min per shard): matrix `shard: [1, 2]` with `SHARD_TOTAL: 2`, `fail-fast: false`.
+2. **`test`** (20 min per shard, see "Known CI variance"): matrix `shard: [1, 2]` with `SHARD_TOTAL: 2`, `fail-fast: false`.
    A job cannot reach another job's containers, so **each shard brings up its own stack** (secrets
    from `scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets;
    `docker compose up -d`, then `node scripts/wait-for-vikunja.ts`), resets it in global setup, and
@@ -625,6 +625,14 @@ shards against one local stack, two rounds): unsharded `npm test` 36.8 / 38.3 s;
 tests), so even in parallel the slowest shard takes about as long as the whole suite, and every shard
 pays its own `npm ci`, browser install and stack start on CI. Sharding exists to keep the pipeline
 scalable as the suite grows and to exercise report merging.
+
+**Known CI variance (seen once):** Chromium's `install --with-deps` step in one `test` shard took
+12 min 11 s, because `apt` fetched 35.1 MB at 48.7 kB/s from a slow Ubuntu mirror
+(`azure.archive.ubuntu.com`); the shard's tests took 59 s and the job 13 min 41 s. The `test` job
+limit is 20 minutes for that reason. If it recurs, move the browser jobs (`test`, `perf`) into the
+pinned Playwright container, as `visual` does, which removes apt from the job. The job summary shows
+no duration: the merged `stats.duration` spans from the first shard's start to the last shard's end,
+so that run reported 780 s for 59 s of tests.
 
 **Secrets in artifacts:** `.auth/` (the UI users' session cookies, JWTs and passwords) is **never**
 uploaded: it sits at the repo root, outside every uploaded path, and every upload lists
