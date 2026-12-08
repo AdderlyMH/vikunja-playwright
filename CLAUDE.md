@@ -586,7 +586,8 @@ diffs cleanly. Our rules live here instead.
 ## CI
 
 `.github/workflows/ci.yml` (ubuntu; one run per ref, `cancel-in-progress` for pull requests only, so
-runs on `main` are never cancelled; `permissions: contents: read` at the top and on every new job).
+runs on `main` are never cancelled; `permissions: contents: read` at the top and on every job except
+`pages`, which adds `pages: write` and `id-token: write` for itself only).
 The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
 
 1. **`lint`** (10 min): `npm ci`, lint, typecheck, format:check, check:tests. No stack, no browser.
@@ -618,6 +619,30 @@ The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
    `if: always()`, and fails unless both results are `success`. A failed, cancelled or skipped
    `lint` or shard fails it; `if: always()` keeps it from being skipped (a skipped required check
    would count as passed).
+
+**Report on GitHub Pages:** <!-- TODO: Pages URL, e.g. https://<owner>.github.io/<repo>/ -->
+(link added once Pages is enabled). Job `pages` (`needs: [report]`) runs only on a push to `main`
+when `report` succeeded (it succeeds whenever the merge does, so a main run with failed tests still
+publishes), never on pull requests: their reports stay artifacts. It downloads this run's
+`playwright-report-<run_id>-<attempt>`, fails if it contains a `.auth` directory or any `*.har`
+file, and publishes `playwright-report/` with `actions/upload-pages-artifact` and
+`actions/deploy-pages` (environment `github-pages`, concurrency group `pages`, never cancelled).
+What is published: the **latest main run's merged HTML report**, overwritten on each push to
+`main`. **To enable it** (the repo owner): Settings → Pages → Source: **GitHub Actions**. Until then
+the job fails at the deploy step. If the repository is private, check who can see Pages on your plan
+before enabling it: the report contains source snippets and traces.
+
+**What the published report contains (audit, 2026-12-08):** a local run with `--trace=on`, html +
+blob reporters (3 API files, 3 UI files plus a deliberately failing one, 3 mocked files; 87 zips
+extracted, 7 100 files searched, raw and base64): **no** `VIKUNJA_TESTING_TOKEN`,
+`VIKUNJA_SERVICE_SECRET` or `VIKUNJA_DB_PASSWORD` anywhere (traces, report HTML/JSON, blob events,
+attachments, stdout). The testing token is only sent by `resetData()` in global setup, which is not
+traced; the other two never leave the compose file. Found and accepted (throwaway CI users, their
+stack is gone after the run): the UI users' passwords (login bodies in trace actions and resources;
+the owner's in every UI trace, from the worker-scoped `ownerApi` login), `Authorization: Bearer`
+JWTs (trace network logs and action logs, about 880 hits), and `vikunja_refresh_token` cookies
+(trace network logs). Traces also embed the repo's source files. Rerun the audit before adding
+anything that sends a real secret from a test or fixture.
 
 **Sharding does not make this suite faster.** Measured on this laptop (2026-12-08, sequential
 shards against one local stack, two rounds): unsharded `npm test` 36.8 / 38.3 s; shard 1/2 10.9 /
