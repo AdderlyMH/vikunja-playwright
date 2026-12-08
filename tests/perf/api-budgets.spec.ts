@@ -9,7 +9,7 @@ import { API_SOURCES, budgetFor } from '../../src/perf/budgets.ts';
 const SAMPLES = 30;
 const WARMUP = 5;
 
-test.describe('API latency budgets', { tag: ['@perf'] }, () => {
+test.describe('API latency budgets', () => {
   test('POST /login', async ({ anonApi, userA }) => {
     // [API] Log in as this worker's user (unauthenticated limit is raised to 1000, CLAUDE.md).
     const { username, password } = userA.credentials;

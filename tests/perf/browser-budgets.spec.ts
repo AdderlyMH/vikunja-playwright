@@ -63,6 +63,7 @@ async function check(
     requests: 'requests',
     firstRender: 'ms',
     apiToRender: 'ms',
+    apiResponses: 'responses',
   };
   for (const metric of recordedOnly) {
     await recordMetric(
@@ -97,7 +98,7 @@ async function seedTasks(
   return { projectId: project.id, last };
 }
 
-test.describe('Browser load budgets', { tag: ['@perf'] }, () => {
+test.describe('Browser load budgets', () => {
   test.describe.configure({ timeout: 180_000 });
 
   test('Login page, 10 cold loads', async ({ coldContext }) => {
@@ -134,7 +135,7 @@ test.describe('Browser load budgets', { tag: ['@perf'] }, () => {
           await expect(tasksPage.task(last)).toBeVisible();
         },
       );
-      await check(`list${String(count)}`, rows, sources, ['firstRender']);
+      await check(`list${String(count)}`, rows, sources, ['firstRender', 'apiResponses']);
     });
   }
 
@@ -164,7 +165,7 @@ test.describe('Browser load budgets', { tag: ['@perf'] }, () => {
         await expect(detail.description).toHaveText('Bring the slides.');
       },
     );
-    await check('detail', rows, PAGE_SOURCES.detail, ['firstRender']);
+    await check('detail', rows, PAGE_SOURCES.detail, ['firstRender', 'apiResponses']);
   });
 
   test('Enter in "Add a task…" to the new task shown, 10 fresh pages', async ({

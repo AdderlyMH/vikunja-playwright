@@ -20,8 +20,14 @@ export interface LoadMetrics {
   readonly requests: number;
   /** Navigation start → first node containing `renderText` added, ms. */
   readonly firstRender: number;
-  /** Last response of the view's API request (`apiPath`) → first render, ms. NaN without one. */
+  /**
+   * Last response of the view's API request (`apiPath`) → first render, ms. NaN without one. One
+   * CI load gave −12.4 ms (detail); cause not established: 110 local loads were all positive with one
+   * matching request (CLAUDE.md "Performance tests"). `apiResponses` is recorded to tell.
+   */
   readonly apiToRender: number;
+  /** How many resource entries matched `apiPath` (expected: 1). */
+  readonly apiResponses: number;
 }
 
 export interface LoadObserverOptions {
@@ -105,6 +111,7 @@ export async function readLoadMetrics(page: Page): Promise<LoadMetrics> {
       requests: resources.length + 1,
       firstRender: state.firstRender,
       apiToRender: apiEnds.length === 0 ? Number.NaN : state.firstRender - Math.max(...apiEnds),
+      apiResponses: apiEnds.length,
     };
   });
 }
