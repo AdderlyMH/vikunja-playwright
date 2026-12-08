@@ -50,6 +50,11 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   crash loop or an `unhealthy` healthcheck, printing the last 30 log lines.
 - `VIKUNJA_RATELIMIT_NOAUTHLIMIT` is raised to 1000, because the unauthenticated limit (10 per 60 s per
   IP) applies even with `RATELIMIT_ENABLED=false` (Known unknowns #6).
+- `POST /user/token/refresh` has its **own** limit, 60 per window per IP (`X-Ratelimit-Limit: 60`,
+  2026-12-07; config key `ratelimit.tokenrefreshlimit` in the binary, not raised). Every page load
+  refreshes once or twice, so a parallel UI run gets 429s on refresh. Harmless while the JWT is
+  valid (a failed refresh does not log out), but a test that needs a successful refresh must mock it
+  (`session-expiry.spec.ts`) or the limit must be raised.
 - `VIKUNJA_SERVICE_SECRET` is fixed in `.env` so JWTs survive restarts. Changing `.env` requires
   `docker compose up -d --force-recreate`.
 
@@ -142,8 +147,9 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   `test.use({ storageState: { cookies: [], origins: [] } })` and registers its own user through
   `register` (it targets the API base URL, so it works in `chromium`; checked 2026-12-06). Seed
   through `ownerApi`, never through the UI unless the UI is what is tested; share a project with
-  `ownerApi.projectUsers.share`. `mocks` (test-scoped, for the mocked tests): route helpers for
-  `page`, cleaned up in teardown (see "Mocked tests").
+  `ownerApi.projectUsers.share`. For the mocked tests (see "Mocked tests"): `mocks` (route helpers
+  for `page`, cleaned up in teardown), `extraContext`, `isolatedSession`, and the `expectSteady`
+  helper.
 - Page objects (`src/ui/`, import from `src/ui/index.ts`): composition, no inheritance, no
   assertions in actions. Exception: an action may use `expect` as a readiness gate on its own
   input or on the app having applied its save (`TaskDetail.setDescription` waits for an editable,
@@ -152,7 +158,7 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   asserts the outcome. `LoginPage` (only for the login tests), `ProjectTasksPage` (List view,
   filters, view links; it composes `TaskDetail` and `KanbanBoard`), `TaskDetail`, `KanbanBoard`,
   `ShareDialog` (the project's "Share this project" dialog), `Notifications` (toast messages, no
-  actions). Every action was checked against the
+  actions), `AppShell` (offline screen, page-load counter). Every action was checked against the
   live UI (2026-12-03; `ShareDialog` 2026-12-04), with results confirmed through the API.
 - UI behaviour to know (checked 2026-12-04):
   - Done tasks: ticking a task in the List view saves `done = true` at once, but the row stays
@@ -238,6 +244,7 @@ the 2.8.0 UI, 2026-12-03):
 | Task description                | `getByLabel(/^Enter a description/)`                                                                                                              | The tiptap editor is a contenteditable `div` with an `aria-label` but no `textbox` role.                                                      |
 | Description section (gate)      | `getByRole('heading', { name: 'Description', level: 2 }).locator('xpath=..')`                                                                     | Scope for the "Saved!" gate. Not exact: while "Saved!" shows, the heading's name is "Description Saved!" (2026-12-07).                        |
 | Success toast scope (gate)      | `page.locator('body')`                                                                                                                            | The toast renders outside `main`, as a `div` with no role (2026-12-07). Used only as the scope that `untilShown()` watches.                   |
+| List empty state                | `getByText('This project is currently empty.')` in `main` (not exact)                                                                             | A plain paragraph with no role that also holds the "Create a task." button, so the text is matched as a substring (2026-12-07).               |
 | Toast message (`Notifications`) | `getByRole('status').filter({ hasText })`                                                                                                         | Toasts sit in a global `role="status"` region outside `main`; the task view also has an empty sr-only status, so filter by text (2026-12-07). |
 | Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.     |
 | Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                          |
@@ -253,20 +260,46 @@ the 2.8.0 UI, 2026-12-03):
   probe runs (0 of 40 blocked), and `untilSaved()` could miss such a request. The app then logs
   "Error during service worker registration: TypeError …" on every load; ignore it in any console
   assertion.
-- Helpers come from the `mocks` fixture: `failWith(route, response)`, `abortWith(route, code)`,
-  `hold(route)` (`arrived()`, `release()`, `abort()`, instead of sleeps), `emptyList()`,
-  `goOffline()`. Routes: `API_ROUTES` (`taskPatch`, `taskBulkCreate`, `viewTasks`,
-  `tokenRefresh`). Bodies: `SERVER_ERROR` (F-009), `FORBIDDEN` (captured 403), `LEGACY_401`
-  (F-001), `problem(status, detail, code?)`. Toast text: `Notifications.message(text)`.
+- Tests import from `src/fixtures/index.ts`, `src/ui` and `src/data` (builders, `uniqueName`) only.
+- Helpers come from the `mocks` fixture: `failWith(route, response)`, `answerWith(route,
+response)` (forced successes), `abortWith(route, code)`, `hold(route)` (`arrived()`,
+  `release()`, `abort()`, instead of sleeps; it holds the request before it reaches the server),
+  `emptyList()`, `goOffline()` (returns the go-online function), `sequence()` (every handled
+  request in order, by route name, to pin an order when a total is timing-dependent). Routes:
+  `API_ROUTES` (`taskPatch`, `taskBulkCreate`, `viewTasks`, `tokenRefresh`). Bodies:
+  `SERVER_ERROR` (F-009), `FORBIDDEN` (captured 403), `LEGACY_401` (F-001), `REFRESH_REJECTED`
+  (401 code 16002, a spent refresh cookie), `tokenResponse(jwt)` (refresh 200), `problem(status,
+detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. Offline screen
+  and reload counter: `AppShell`.
+- `expectSteady(probe, expected)` (fixtures) polls until a value has stayed the same for 5 polls
+  200 ms apart: use it for "nothing was stored / no retry / no toast" after a forced failure, never
+  a single instant check. Retry counts settle about 1 s after the failure.
+- The app refreshes the token once or twice on load (timing-dependent), so never pin a total refresh
+  count; pin the refreshes after each 401 (`sequence()`) and allow 1 or 2 for the load.
+- Other contexts: `extraContext(storageState?)` (project settings, owner state by default, closed in
+  teardown). `isolatedSession({ jwt })`: a fresh user in its own context with its own refresh
+  cookie and its own `mocks`; `jwt: 'expired'` puts `expiredJwt(userId)` (`src/ui/auth-state.ts`:
+  an unsigned token with a past `exp`, which the frontend only decodes) into localStorage. Session
+  tests use it so the shared owner refresh cookie is never consumed.
 - Always assert `mock.calls()`, and pass `{ expect }` to the page-object action, so a mock that
   never matched fails the test. `remove()` unroutes exactly that mock; the fixture's teardown
   removes every route, aborts held requests and goes back online, so nothing is left routed.
 - Mocked failures are forced conditions: they show how the UI handles an answer, not that the server
   sends it (a natural 500 could not be produced on the Postgres stack). Say so in findings.
-- HAR files (for replay tests) are recorded per run into `.cache/har/`, which is gitignored and not
-  uploaded by CI. Never commit or upload one: it holds bearer JWTs, the refresh-token cookie and a
-  `Set-Cookie` with a new refresh token. Never record into `test-results/` (`testInfo.outputPath()`),
-  which CI uploads.
+- HAR files (`src/ui/har.ts`): `harFile(name)` gives a path in `.cache/har/` (gitignored, not
+  uploaded by CI); `recordApiHar(page, path)` records API v2 only and the file is written when the
+  context closes; `replayApiHar(page, path)` serves API v2 from it, aborts anything not in it
+  (`aborted()` lists those) and stubs the `/api/v2/ws` websocket. Record and replay inside the test
+  in `extraContext()` contexts, change the backend in between (so the test proves the replay is not
+  the live API), and delete the file in a `finally`. Never commit or upload a HAR: it holds bearer
+  JWTs, the refresh-token cookie and a `Set-Cookie` with a new refresh token (pre-commit's JWT
+  pattern would flag it). Never record into `test-results/` (`testInfo.outputPath()`), which CI
+  uploads.
+
+### Phase 5 notes
+
+- The List view's loading state is CSS only (`loader-container is-loading`): no `aria-busy`, no
+  `role="progressbar"`, no status text (2026-12-07). Accessibility check for Phase 5, not a finding.
 
 ## Code rules
 
@@ -384,6 +417,6 @@ Resolved items keep their numbers, so references elsewhere (for example "Known u
 9. **Resolved:** the 2.8.0 image (uid 1000) crash-loops on fresh root-owned named volumes, so the test container runs as `user: '0:0'`. Since the move to PostgreSQL this applies only to `vikunja-files`. Recheck when the image tag changes.
 10. **Resolved (2026-12-03):** `DELETE /api/v2/test/all` with the raw testing token in `Authorization` returned 200 on the 2.8.0 container (`npm run reset`). `PUT /api/v2/test/{table}` is documented but not yet called.
 11. **Resolved (2026-12-03):** the image has no `sh`, so there is no `curl`, `wget` or shell-based healthcheck. `scripts/wait-for-vikunja.ts` (HTTP wait plus the container crash-loop check) stays the readiness check.
-12. **Open:** UI tests that start more than 600 s after the `setup` project may land on `/login`. All tests share `.auth/owner.json`; the first page load in any browser context rotates the single-use refresh cookie, so every context after the first gets a 401 on refresh (seen in every probe run, 2026-12-07). That is harmless while the 600 s JWT is valid. Once it has expired, the app tries the refresh, gets the 401 and goes to `/login`. Not seen in tests yet, because runs are short. Before the suite runs longer than that (for example under sharding or a much bigger suite), build a fresh storage state per worker (API login with `long_token`, as in `tests/setup/auth.setup.ts`) instead of the shared file.
+12. **Open (mechanism confirmed 2026-12-07):** UI tests that start more than 600 s after the `setup` project will land on `/login`. All tests share `.auth/owner.json`; the first page load in any browser context rotates the single-use refresh cookie, so every context after the first gets a 401 on refresh (seen in every probe run). That is harmless while the 600 s JWT is valid. `session-expiry.spec.ts` proves the rest with an expired JWT: a successful refresh keeps the user logged in, a rejected one (401, code 16002) ends on `/login`. Its refresh is mocked, because the refresh route's own rate limit (60 per IP) makes a real one unreliable in a parallel run. Still to do (Phase 6), before the suite runs longer than 600 s (sharding, a bigger suite): a fresh storage state per worker (API login with `long_token`, as in `tests/setup/auth.setup.ts` and the `isolatedSession` fixture) instead of the shared file, and a raised refresh limit if those workers refresh for real.
 13. **Open:** whether `mcp__playwright-test__browser_run_code_unsafe` can reach the file system. It is denied in `.claude/settings.json` regardless.
 14. **Resolved (2026-12-04):** yes. `planner_setup_page` with `project: "chromium"` and seed `tests/seed.spec.ts` reported "Running 2 tests using 1 worker", `ok 1 [project=setup] › tests\setup\auth.setup.ts`, then paused at the end of the seed on a fresh project, logged in as the new owner. `.auth/*.json` were rewritten during the call (2026-12-03 23:54 → 2026-12-04 17:30). So the seed always runs against freshly reset data with fresh `.auth/` state.
