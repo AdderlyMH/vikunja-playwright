@@ -22,6 +22,11 @@ export class ShareDialog {
   /** Disabled until a user is picked from the results. */
   readonly shareWithUserButton: Locator;
   readonly close: Locator;
+  /**
+   * The dialog's content card (640 × 582 px): the parent of the dialog's own banner (its header).
+   * The `<dialog>` element itself covers the whole viewport, page behind included (checked 2026-12-07).
+   */
+  readonly card: Locator;
   /** The teams section: the `div` with the teams heading but not the users heading (mirror of `usersSection`). */
   readonly teamsSection: Locator;
   readonly teamSearch: Locator;
@@ -59,6 +64,7 @@ export class ShareDialog {
       exact: true,
     });
     this.close = this.root.getByRole('button', { name: 'Close dialog' });
+    this.card = this.root.getByRole('banner').locator('xpath=..');
     this.teamsSection = this.root
       .locator('div')
       .filter({ has: page.getByRole('heading', { name: 'Shared with these teams', exact: true }) })

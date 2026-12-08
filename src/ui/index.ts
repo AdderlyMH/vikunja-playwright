@@ -26,3 +26,4 @@ export {
   type MockResponse,
   type Mocks,
 } from './mocks.ts';
+export { VISUAL_NOW, VisualMasks, freezeClock, untilAnimationsSettled } from './visual.ts';
