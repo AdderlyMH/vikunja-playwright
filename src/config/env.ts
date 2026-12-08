@@ -19,6 +19,8 @@ const EnvSchema = z.object({
     .min(32, 'must be at least 32 characters (it guards the DB-wipe routes)')
     .refine((value) => !value.startsWith('replace-me'), 'still holds the .env.example placeholder'),
   CI: booleanFlag,
+  /** Set only by scripts/visual-docker.mjs inside the pinned Playwright image. */
+  VISUAL_IN_DOCKER: booleanFlag,
 });
 
 function parseEnv() {
@@ -38,6 +40,8 @@ function parseEnv() {
     apiV2BaseUrl: `${baseUrl}/api/v2/`,
     testingToken: result.data.VIKUNJA_TESTING_TOKEN,
     isCI: result.data.CI,
+    /** True only inside the visual-test container (scripts/visual-docker.mjs). */
+    visualInDocker: result.data.VISUAL_IN_DOCKER,
   });
 }
 

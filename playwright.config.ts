@@ -19,6 +19,10 @@ const browserUse = {
   serviceWorkers: 'block',
 } as const;
 
+// Reports of the visual run (inside the container, scripts/visual-docker.mjs) go to their own
+// folders, so CI can upload them separately and a host run never mixes with them.
+const VISUAL_REPORT = 'playwright-report/visual';
+
 // testIdAttribute is deliberately unset. Vikunja's production build probably strips
 // data-cy (see CLAUDE.md "Known unknowns"). Use roles, labels and ids.
 export default defineConfig({
@@ -33,7 +37,11 @@ export default defineConfig({
   retries: env.isCI ? 2 : 0,
   // On CI a test that only passes on retry fails the run; its first-retry trace is in the artifact.
   failOnFlakyTests: env.isCI,
-  reporter: env.isCI ? [['github'], ['html', { open: 'never' }]] : [['list']],
+  reporter: env.visualInDocker
+    ? [env.isCI ? ['github'] : ['list'], ['html', { open: 'never', outputFolder: VISUAL_REPORT }]]
+    : env.isCI
+      ? [['github'], ['html', { open: 'never' }]]
+      : [['list']],
   globalSetup: './src/setup/global-setup.ts',
   use: {
     baseURL: env.baseUrl,
@@ -56,7 +64,7 @@ export default defineConfig({
     },
     {
       name: 'chromium',
-      testIgnore: ['api/**', 'setup/**', 'ui/mocked/**'],
+      testIgnore: ['api/**', 'setup/**', 'ui/mocked/**', 'visual/**', 'perf/**'],
       dependencies: ['setup'],
       use: { ...browserUse, storageState: storageStatePath('owner') },
     },
@@ -66,6 +74,47 @@ export default defineConfig({
       testMatch: 'ui/mocked/**/*.spec.ts',
       dependencies: ['setup'],
       use: { ...browserUse, storageState: storageStatePath('owner') },
+    },
+    // Performance budgets against the real backend (src/perf, CLAUDE.md "Performance tests"). Serial
+    // (one worker, no parallel tests) so tests do not compete for CPU, and no retries, also on CI: a
+    // retry would hide slowness. Not part of `npm test`; run with `npm run test:perf`. No `setup`
+    // dependency: users come from the API fixtures, browsers from coldContext/isolatedSession.
+    {
+      name: 'perf',
+      testMatch: 'perf/**/*.spec.ts',
+      fullyParallel: false,
+      workers: 1,
+      retries: 0,
+      use: { ...browserUse },
+    },
+    // Screenshot comparison, only inside the pinned Playwright image (scripts/visual-docker.mjs,
+    // CLAUDE.md "Visual tests"). Not part of `npm test` (its --project list leaves it out); run on
+    // the host, its tests fail at once (visualTest's guard) and write nothing. No `setup`
+    // dependency: every test logs in as a fresh user (isolatedSession) or is logged out.
+    {
+      name: 'visual',
+      testMatch: 'visual/**/*.spec.ts',
+      outputDir: 'test-results/visual',
+      // No {platform}/{projectName} suffix: there is exactly one renderer, the container.
+      snapshotPathTemplate: '{testDir}/visual/__screenshots__/{testFileName}/{arg}{ext}',
+      use: {
+        ...browserUse,
+        // Deterministic rasterization: without these, rounded corners differed by 1 colour unit
+        // in 1-4 pixels in 22 of 60 screenshots under 4 parallel workers; with them 0 of 180
+        // (3 × --repeat-each=10 --workers=4 in the container, 2026-12-07).
+        launchOptions: { args: ['--num-raster-threads=1', '--disable-partial-raster'] },
+      },
+      expect: {
+        toHaveScreenshot: {
+          animations: 'disabled',
+          caret: 'hide',
+          scale: 'css',
+          // Zero tolerance: with the raster flags and untilAnimationsSettled() every render was
+          // byte-identical (probe and repeat runs, 2026-12-07). Never raise it to hide a change.
+          maxDiffPixels: 0,
+          threshold: 0,
+        },
+      },
     },
   ],
 });

@@ -95,6 +95,13 @@ interface TestFixtures {
    * teardown, with its mocks disposed first.
    */
   isolatedSession: (options: IsolatedSessionOptions) => Promise<IsolatedSession>;
+  /**
+   * A new browser context with this project's settings and a cold cache (perf tests: one per load).
+   * With `token`, that JWT is in localStorage and there is no refresh cookie: the app's load-time
+   * refresh then fails (401), which is harmless while the JWT is valid (CLAUDE.md "UI test layer").
+   * Closed in teardown.
+   */
+  coldContext: (token?: string) => Promise<BrowserContext>;
 }
 
 function newApiContext(request: APIRequest, token?: string): Promise<APIRequestContext> {
@@ -247,6 +254,15 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       await Promise.all(apiContexts.map((context) => context.dispose()));
     }
   },
+  coldContext: async ({ extraContext }, use) => {
+    await use((token) =>
+      extraContext(
+        token === undefined
+          ? { cookies: [], origins: [] }
+          : buildStorageState(env.baseUrl, token, []),
+      ),
+    );
+  },
   api: async ({ userA }, use) => {
     await use(userA.api);
   },
@@ -275,6 +291,29 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 });
 
 export { expect };
+
+/**
+ * `test` for the visual tests (tests/visual/, project `visual`). Its auto worker fixture fails every
+ * test at once unless the run is inside the pinned Playwright container (scripts/visual-docker.mjs
+ * sets VISUAL_IN_DOCKER), before any page opens, so a host run can never write or compare against
+ * host-rendered screenshots (CLAUDE.md "Visual tests").
+ */
+export const visualTest = test.extend<object, { visualContainerGuard: undefined }>({
+  visualContainerGuard: [
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires an object pattern here.
+    async ({}, use) => {
+      if (!env.visualInDocker) {
+        throw new Error(
+          'Visual tests run only inside the pinned Playwright image: use `npm run test:visual` ' +
+            '(or `npm run test:visual:update` to regenerate baselines). Host-rendered screenshots ' +
+            'differ from the committed baselines and must never be written.',
+        );
+      }
+      await use(undefined);
+    },
+    { scope: 'worker', auto: true },
+  ],
+});
 
 /**
  * Waits until `probe` has returned the same value (compared as JSON) for `samples` consecutive polls,

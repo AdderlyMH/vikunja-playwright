@@ -9,10 +9,21 @@ import type { Locator, Page } from '@playwright/test';
 export class AppShell {
   readonly page: Page;
   readonly offlineHeading: Locator;
+  /** Fallback (CSS attribute): elements marked busy. `aria-busy` is a state, not a role. */
+  readonly busyRegions: Locator;
+  readonly progressbars: Locator;
+  /**
+   * Live status regions that currently hold text. The app always renders an empty global
+   * `role="status"` region for its toasts, so empty ones are left out.
+   */
+  readonly statusMessages: Locator;
 
   constructor(page: Page) {
     this.page = page;
     this.offlineHeading = page.getByRole('heading', { name: 'You are offline.', level: 1 });
+    this.busyRegions = page.locator('[aria-busy="true"]');
+    this.progressbars = page.getByRole('progressbar');
+    this.statusMessages = page.getByRole('status').filter({ hasText: /\S/ });
   }
 
   /**

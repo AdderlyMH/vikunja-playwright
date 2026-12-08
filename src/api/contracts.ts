@@ -128,7 +128,21 @@ export function paginated<Item extends z.ZodType>(item: Item) {
   });
 }
 
-export const ProjectPageSchema = paginated(ProjectSchema) satisfies z.ZodType<
+/**
+ * An entry of `GET /projects` only. Besides real projects, the list returns every saved filter as a
+ * pseudo-project with a negative id, −(filter id + 1), not counted in `total` (docs/findings.md
+ * F-032). So a list entry's id is any non-zero integer; every other project response keeps
+ * `ProjectSchema` and its `id > 0`.
+ */
+export const ProjectListEntrySchema = ProjectSchema.extend({
+  id: z
+    .number()
+    .int()
+    .refine((value) => value !== 0, 'a project id is never 0'),
+}) satisfies z.ZodType<Schema<'Project'>>;
+export type ProjectListEntry = z.infer<typeof ProjectListEntrySchema>;
+
+export const ProjectPageSchema = paginated(ProjectListEntrySchema) satisfies z.ZodType<
   Schema<'PaginatedProject'>
 >;
 export const TaskPageSchema = paginated(TaskSchema) satisfies z.ZodType<Schema<'PaginatedTask'>>;

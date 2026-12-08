@@ -32,6 +32,11 @@ export class TaskDetail {
   readonly root: Locator;
   /** The title is an `<h1 contenteditable aria-label="Title">`. */
   readonly title: Locator;
+  /**
+   * The task header: the title's parent `div.heading`, holding the "#<index>" button and the title.
+   * No role or landmark of its own (checked 2026-12-07); used for its ARIA snapshot.
+   */
+  readonly header: Locator;
   /** The tiptap editor: a contenteditable `div` with an aria-label (shown as text, not a textbox role). */
   readonly description: Locator;
   /**
@@ -57,6 +62,7 @@ export class TaskDetail {
     this.page = page;
     this.root = page.getByRole('main');
     this.title = this.root.getByRole('heading', { name: 'Title', level: 1 });
+    this.header = this.title.locator('xpath=..');
     this.description = this.root.getByLabel(/^Enter a description/);
     this.descriptionSection = this.root
       .getByRole('heading', { name: 'Description', level: 2 })

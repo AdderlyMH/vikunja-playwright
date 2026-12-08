@@ -23,6 +23,25 @@ export class ShareDialog {
   readonly shareWithUserButton: Locator;
   readonly close: Locator;
   /**
+   * The dialog's content card (640 × 582 px): the parent of the dialog's own banner (its header).
+   * The `<dialog>` element itself covers the whole viewport, page behind included (checked 2026-12-07).
+   */
+  readonly card: Locator;
+  /** The teams section: the `div` with the teams heading but not the users heading (mirror of `usersSection`). */
+  readonly teamsSection: Locator;
+  readonly teamSearch: Locator;
+  readonly shareWithTeamButton: Locator;
+  readonly createLinkShare: Locator;
+  /** "Cancel" in the dialog footer (a `contentinfo` landmark inside the dialog). */
+  readonly cancel: Locator;
+  /**
+   * The project settings menu button in the app header ("main navigation" banner). Exact banner name:
+   * the dialog has its own unnamed banner, and the sidebar repeats the button once per project.
+   */
+  readonly menuButton: Locator;
+  /** The "Share" link in that menu (shown once `menuButton` is activated). */
+  readonly menuShareLink: Locator;
+  /**
    * Fallback (text): "Not shared with any users yet." is a plain paragraph with no role. Exact, because
    * the teams section has a twin "Not shared with any teams yet." (checked 2026-12-06).
    */
@@ -45,6 +64,25 @@ export class ShareDialog {
       exact: true,
     });
     this.close = this.root.getByRole('button', { name: 'Close dialog' });
+    this.card = this.root.getByRole('banner').locator('xpath=..');
+    this.teamsSection = this.root
+      .locator('div')
+      .filter({ has: page.getByRole('heading', { name: 'Shared with these teams', exact: true }) })
+      .filter({
+        hasNot: page.getByRole('heading', { name: 'Shared with these users', exact: true }),
+      });
+    this.teamSearch = this.root.getByRole('combobox', {
+      name: 'Search for a team to share this project with',
+    });
+    this.shareWithTeamButton = this.teamsSection.getByRole('button', {
+      name: 'Share',
+      exact: true,
+    });
+    this.createLinkShare = this.root.getByRole('button', { name: 'Create a link share' });
+    this.cancel = this.root.getByRole('button', { name: 'Cancel', exact: true });
+    const header = page.getByRole('banner', { name: 'main navigation' });
+    this.menuButton = header.getByRole('button', { name: 'Open project settings menu' });
+    this.menuShareLink = header.getByRole('link', { name: 'Share', exact: true });
     this.noUsersMessage = this.root.getByText('Not shared with any users yet.', { exact: true });
   }
 

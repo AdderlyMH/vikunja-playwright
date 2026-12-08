@@ -1,4 +1,4 @@
-import { buildProject } from '../../src/data/builders.ts';
+import { buildProject, buildUserCredentials } from '../../src/data/builders.ts';
 import { uniqueName } from '../../src/data/unique.ts';
 import { expect, finding, test } from '../../src/fixtures/index.ts';
 import { projectIdentity } from './support/compare.ts';
@@ -109,6 +109,39 @@ test.describe('Projects', { tag: '@api' }, () => {
     expect(page.total).toBeGreaterThanOrEqual(1);
     expect(page.page).toBe(1);
   });
+
+  test(
+    'unfiltered list adds the saved filter with a negative id, not counted in total',
+    { annotation: finding('F-032') },
+    async ({ register, anonApi, clientFor }) => {
+      // 1. A fresh user, so the list holds only the Inbox and the default saved filter. The worker
+      //    user collects projects from other tests and could pass one page (50).
+      const credentials = buildUserCredentials();
+      (await register(credentials)).data();
+      const { token } = (
+        await anonApi.auth.login({ username: credentials.username, password: credentials.password })
+      ).data();
+      const api = await clientFor(token);
+      const project = (await api.projects.create(buildProject())).data();
+
+      // 2. Unfiltered list: the Inbox, the new project and "My Open Tasks", every new user's saved
+      //    filter, as a pseudo-project with a negative id (F-032).
+      const page = (await api.projects.list()).data();
+      const items = page.items ?? [];
+      expect(items.map((item) => item.title).sort()).toEqual(
+        ['Inbox', 'My Open Tasks', project.title].sort(),
+      );
+      const savedFilter = items.find((item) => item.title === 'My Open Tasks');
+      expect(savedFilter?.id).toBeLessThan(0);
+
+      // 3. `total` counts only the real projects: one less than the items returned.
+      expect(page.total).toBe(items.length - 1);
+      expect({ total: page.total, totalPages: page.total_pages }).toEqual({
+        total: 2,
+        totalPages: 1,
+      });
+    },
+  );
 
   test('returns 404 for an unknown project id', async ({ api }) => {
     const response = await api.projects.read(UNKNOWN_ID);
