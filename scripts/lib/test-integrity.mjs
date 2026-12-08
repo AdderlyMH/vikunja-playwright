@@ -9,7 +9,8 @@ export const SKIP_LIKE = /\btest(\.describe)?\.(skip|fixme|fail)\(/;
 /** A justification: `finding(`, an `F-0NN` id from docs/findings.md, or a `// reason:` comment. */
 export const JUSTIFIED = /finding\(|\bF-0\d\d\b|\/\/\s*reason:/;
 
-const UPDATE_SNAPSHOTS = /--update-snapshots\b/;
+// `test:visual:update` is the npm alias for `scripts/visual-docker.mjs --update-snapshots`.
+const UPDATE_SNAPSHOTS = /--update-snapshots\b|\btest:visual:update\b/;
 const SHORT_U = /(^|\s)-u(?=\s|=|$)/;
 const PLAYWRIGHT_RUN = /\bplaywright\b|\bnpm\s+(test|t)\b|\bnpm\s+run\s+test/;
 
@@ -18,7 +19,10 @@ export function isTestPath(relativePath) {
   return String(relativePath).replaceAll('\\', '/').startsWith('tests/');
 }
 
-/** `--update-snapshots` anywhere, or a standalone `-u` on a command that runs Playwright. */
+/**
+ * `--update-snapshots` or `test:visual:update` anywhere, or a standalone `-u` on a command that runs
+ * Playwright.
+ */
 export function isSnapshotUpdateCommand(command) {
   const text = String(command);
   return UPDATE_SNAPSHOTS.test(text) || (PLAYWRIGHT_RUN.test(text) && SHORT_U.test(text));
