@@ -107,7 +107,10 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
   problem+json errors, and `legacyError()` parses the v1-style 401 body.
 - Contracts: `src/api/contracts.ts` is small and hand-written. Each schema has
   `satisfies z.ZodType<Schema<'X'>>`, so it must stay assignable to the generated type. List only fields
-  that every real response carries. Do not mirror the spec.
+  that every real response carries. Do not mirror the spec. One documented exception: `GET /projects`
+  entries use `ProjectListEntrySchema` (any non-zero id), because the list returns saved filters as
+  pseudo-projects with negative ids (`docs/findings.md` F-032); every other project response keeps
+  `ProjectSchema` (`id > 0`).
 - Paths: `baseURL` is `env.apiV2BaseUrl` (with a trailing slash), and the client strips the leading `/`
   from spec paths. Without that, Playwright drops `/api/v2`.
 - Fixtures: import `test`, `expect` and `finding` only from `src/fixtures/index.ts`. Worker-scoped
@@ -415,9 +418,10 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
 - **Budgets are checked against local numbers only until CI numbers exist.** The CI `perf` job
   uploads its JSON on every run; compare before changing anything. Never raise a budget to make a
   failing run pass: a slower CI run is data.
-- **Project `perf`** (`npm run test:perf`, tag `@perf`): real backend, no mocks except the sanity
-  test; `workers: 1`, `fullyParallel: false`, `retries: 0` (also on CI: a retry hides slowness). Not
-  in `npm test`. Global setup resets the data, as in every run.
+- **Project `perf`** (`npm run test:perf`; no tag, the project is the only selector): real
+  backend, no mocks except the sanity test; `workers: 1`, `fullyParallel: false`, `retries: 0`
+  (also on CI: a retry hides slowness). Not in `npm test`. Global setup resets the data, as in
+  every run.
 - **Helper** (`src/perf/index.ts`, out of `src/ui` because it asserts): `measure(n, fn, { warmup })`
   times `fn` with `performance.now()` in the test process (or takes the number `fn` returns, for
   in-page values) and returns `{ samples, summary }` (n, min, median, p95 nearest-rank, max,
@@ -438,9 +442,8 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
   maximum `max_items_per_page`), `per_page` above 50 is silently capped, page 5 of 200 tasks is
   empty; so page 1 costs about the same with 3 or 200 tasks. Browser: 10 cold loads each of the
   login page, List with 3 and with 50 tasks, task detail; and 10 fresh pages of Enter in "Add a
-  task…" → task shown. `GET /projects` is checked for status 200 only: unfiltered, it also returns
-  the "My Open Tasks" saved filter as a project with a negative id (and `total` counts one less),
-  which the contract (`id > 0`) rejects (seen 2026-12-08; not yet a finding).
+  task…" → task shown. `GET /projects` is checked for status 200 only (written before F-032: the
+  unfiltered list also returns the "My Open Tasks" saved filter with a negative id).
 - **Budget rule** (`src/perf/budgets.ts`, values computed by `budgetFor()`): median budget =
   max(3 × measured median, floor), p95 budget = max(3 × measured p95, floor). Floors: API 50 / 150 ms
   (3 × 6-16 ms is below one GC pause on a shared runner), page timings 500 / 1000 ms (CI parses JS
@@ -468,7 +471,12 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
   | bytes / requests        | login 758 279 / 61, list3 886 012 / 92, list50 833 742 / 91, detail 1 010 271 / 102 | 3 × each                      |
 
 - **Recorded, not asserted:** CLS on the login page (0 to 0.001, p95/median 1.7 at near zero),
-  "first render" (navigation → first task) on every page, and the sanity test's value.
+  "first render" (navigation → first task) on every page, the number of responses matching the
+  view's API path (`apiResponses`, expected 1), and the sanity test's value.
+- **Known anomaly:** one CI load recorded detail `apiToRender` = −12.4 ms (title shown before the
+  task response ended). Not explained: 110 local loads (idle and under k6 load) were all positive,
+  each with exactly one matching GET, and the page read the body 7-32 ms after `responseEnd`.
+  `apiResponses` in the CI artifact will show whether a second request is involved.
 - **Noise:** within a run p95/median was 1.0-1.7 (API) and 1.1-1.5 (browser timings). Between
   sessions on this laptop the same probe drifted 1.3-1.5× (login 106 → 146 ms an hour later, after
   the k6 runs), which is why the factor is 3. In-runner values in the verification runs were 1.3-1.6×

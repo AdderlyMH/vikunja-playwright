@@ -54,8 +54,9 @@ separately: it rates the rule, not this app.
 | [F-029](#f-029) | **UI a11y:** offline screen                        | No main landmark; the whole message is outside every landmark                                                | Low      | `axe-scans.spec.ts`                                                    |
 | [F-030](#f-030) | **UI a11y:** List view loading                     | The loading state is a CSS spinner only: no `aria-busy`, progressbar or status text                          | Low      | `loading-state.spec.ts`                                                |
 | [F-031](#f-031) | **UI a11y:** focus after a view change             | Opening a task drops focus; Escape on the share dialog puts it on "Add a task…", not on the opener           | Low      | `keyboard.spec.ts`                                                     |
+| [F-032](#f-032) | `GET /projects` (unfiltered)                       | Saved filters come back as pseudo-projects with negative ids, on every page, not counted in `total`          | Medium   | `projects.spec.ts`                                                     |
 
-31 findings: 0 High, 10 Medium, 18 Low, 3 Info. F-015 to F-019 are UI behaviour of the 2.8.0 frontend;
+32 findings: 0 High, 11 Medium, 18 Low, 3 Info. F-015 to F-019 are UI behaviour of the 2.8.0 frontend;
 F-016 to F-019 were observed with failures **forced** through `page.route` or offline mode (see each
 entry). F-020 to F-031 are accessibility problems of the 2.8.0 frontend, observed on 2026-12-07
 (Chromium, 1280 × 720, en-US); the axe ones were identical in every probe run (see each entry).
@@ -727,3 +728,46 @@ dialog itself traps focus correctly.
 **Reproduce:** `node scripts/repro/f-031.ts` (needs a browser). It opens a task with Enter and prints
 the focused element, then opens the share dialog from the header menu with the keyboard, presses
 Escape and prints the focused element and whether the menu button has focus.
+
+## F-032
+
+**Endpoint:** `GET /api/v2/projects` without `q` (or with a `q` that matches a saved filter's title).
+Observed 2026-12-08, 3 of 3 throwaway users.
+**Spec says:** "Returns the projects the authenticated user has access to (owned plus shared, with
+child projects of accessible parents), paginated." `items` is an array of `Project`, whose `id` is
+`{"description":"The unique, numeric id of this project.","format":"int64","readOnly":true,"type":"integer"}`
+(no minimum). `PaginatedProject` has `total` and `total_pages` (int64, no description). Saved filters
+are not mentioned for this endpoint; the only "pseudo-project" in the spec is in
+`SavedFilter.is_favorite`: "If true, the filter shows up in the Favorites pseudo-project alongside
+favorite projects."
+**Actual:**
+
+- Every new user has a saved filter "My Open Tasks" right after registration and login, with no
+  other action. The list returns it as a project entry with id −(filter id + 1): for user 1652 the
+  entry has id −1653, and `GET /filters/1652` returns "My Open Tasks".
+- `total` and `total_pages` count only the real projects: a fresh user gets 2 items (Inbox and the
+  filter) with `total: 1`; after one more project, 3 items with `total: 2`; with a second saved filter
+  (`POST /filters`), 4 items with `total: 2`.
+- The saved filters are appended to **every** page: with `per_page=1` page 1 is [Inbox, filter],
+  page 2 [project, filter], and pages 3 and 4, past `total_pages: 2`, still return [filter].
+- A `q` that matches the filter's title returns it too: `q=My Open` → [filter] with `total: 0`.
+- No pagination headers are sent (only `Link: </api/v2/schemas/PaginatedProject.json>;
+rel="describedBy"`). After deleting the saved filters (`DELETE /filters/{id}`, 204) the list and
+  `total` agree.
+
+```http
+GET /api/v2/projects
+→ 200 {"items":[{"id":5440,"title":"Inbox",…},{"id":5441,"title":"Probe project",…},{"id":-1653,"title":"My Open Tasks",…}],"total":2,"page":1,"per_page":50,"total_pages":1}
+```
+
+**Severity:** Medium. A client written from the spec breaks for every user: an `id > 0` (or "id is a
+real project") assumption fails, `total` is wrong by the number of saved filters, and a loop that
+pages until an empty page never ends, because the filters come back on every page.
+
+Our contract accepts a negative id only for list entries (`ProjectListEntrySchema` in
+`src/api/contracts.ts`); every other project response keeps `id > 0`. The existing list tests use a
+`q` that matches only the new project, so they never saw the entry.
+
+**Reproduce:** `node scripts/repro/f-032.ts`. It registers a throwaway user, creates one project,
+lists projects unfiltered and prints the items, `total`, the saved filter behind the negative id and
+the items of a page past `total_pages`. By hand: register and log in, then `GET /api/v2/projects`.
