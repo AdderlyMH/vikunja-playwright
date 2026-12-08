@@ -9,23 +9,25 @@ Spec-vs-reality differences are recorded in `docs/findings.md`.
 
 ## Commands
 
-| Command               | What it does                                                                                                                            |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm ci`              | Install. `prepare` sets `core.hooksPath=.githooks`.                                                                                     |
-| `npm run stack:up`    | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops).                                                |
-| `npm run stack:down`  | Stop the stack (data kept).                                                                                                             |
-| `npm run reset`       | Wipe all data via `DELETE /api/v2/test/all`.                                                                                            |
-| `npm run reset:hard`  | `docker compose down -v`, then `stack:up`. Also wipes the database and uploaded files.                                                  |
-| `npm run spec:fetch`  | Save the container's own spec to `openapi/vikunja-<version>.json`.                                                                      |
-| `npm run spec:types`  | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).                                                     |
-| `npm run lint`        | ESLint, zero warnings allowed.                                                                                                          |
-| `npm run typecheck`   | `tsc` (strict, no emit).                                                                                                                |
-| `npm run format`      | Prettier write.                                                                                                                         |
-| `npm test`            | `playwright test --pass-with-no-tests`. Needs the stack up, because global setup runs. `chromium` first runs `setup` (writes `.auth/`). |
-| `npm run test:api`    | `playwright test --project=api`: the API suite only.                                                                                    |
-| `npm run test:real`   | `playwright test --project=api --project=chromium`: everything against the real backend (`setup` runs as a dependency).                 |
-| `npm run test:mocked` | `playwright test --project=mocked`: the mocked UI tests only (`tests/ui/mocked/`, see "Mocked tests").                                  |
-| `npm run check:tests` | Scan `tests/` for `.only(` and for `test.skip/fixme/fail(` without a marker (see Hooks).                                                |
+| Command               | What it does                                                                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm ci`              | Install. `prepare` sets `core.hooksPath=.githooks`.                                                                                      |
+| `npm run stack:up`    | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops).                                                 |
+| `npm run stack:down`  | Stop the stack (data kept).                                                                                                              |
+| `npm run reset`       | Wipe all data via `DELETE /api/v2/test/all`.                                                                                             |
+| `npm run reset:hard`  | `docker compose down -v`, then `stack:up`. Also wipes the database and uploaded files.                                                   |
+| `npm run spec:fetch`  | Save the container's own spec to `openapi/vikunja-<version>.json`.                                                                       |
+| `npm run spec:types`  | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).                                                      |
+| `npm run lint`        | ESLint, zero warnings allowed.                                                                                                           |
+| `npm run typecheck`   | `tsc` (strict, no emit).                                                                                                                 |
+| `npm run format`      | Prettier write.                                                                                                                          |
+| `npm test`            | `playwright test` on projects `api`, `setup`, `chromium`, `mocked` (never `visual`). Needs the stack up (global setup). Writes `.auth/`. |
+| `npm run test:visual` | The visual tests in the pinned Playwright image (`scripts/visual-docker.mjs`, see "Visual tests"). Extra args after `--` are forwarded.  |
+| `test:visual:update`  | `npm run test:visual:update`: regenerate the baselines in the container. The user's call: the integrity hook blocks it for Claude.       |
+| `npm run test:api`    | `playwright test --project=api`: the API suite only.                                                                                     |
+| `npm run test:real`   | `playwright test --project=api --project=chromium`: everything against the real backend (`setup` runs as a dependency).                  |
+| `npm run test:mocked` | `playwright test --project=mocked`: the mocked UI tests only (`tests/ui/mocked/`, see "Mocked tests").                                   |
+| `npm run check:tests` | Scan `tests/` for `.only(` and for `test.skip/fixme/fail(` without a marker (see Hooks).                                                 |
 
 First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SERVICE_SECRET`,
 `VIKUNJA_TESTING_TOKEN`, `VIKUNJA_DB_PASSWORD`) with
@@ -235,28 +237,29 @@ the first edit surviving: check every field through `ownerApi` after a reload, i
 Only places in `src/ui/` that are not plain role or label locators, and why (from ARIA snapshots of
 the 2.8.0 UI, 2026-12-03):
 
-| Element                         | Locator                                                                                                                                           | Why                                                                                                                                           |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Login "Stay logged in" (click)  | `getByText('Stay logged in', { exact: true })` (the label)                                                                                        | `check()` on the checkbox reports "did not change its state"; clicking the label works. State is still read from `getByRole('checkbox')`.     |
-| List "Mark '…' as done" (click) | `getByRole('checkbox', { name }).locator('xpath=..')`                                                                                             | The input is `is-sr-only` (0.125 px, clipped), so Playwright sees it as outside the viewport. Its parent `<label>` has only an SVG, no text.  |
-| List task row                   | none: task link and checkbox by name                                                                                                              | Rows are `div`s inside `ul.tasks`, with no `listitem` role. Do not build a row locator.                                                       |
-| Kanban card                     | `listitem` with an h3, `hasNot` an h2                                                                                                             | Bucket `listitem`s contain card headings too; excluding items with an h2 (the bucket name) keeps only cards.                                  |
-| Table data row                  | `row` `hasNot` a `columnheader`; one task: `has` its title `link` (exact)                                                                         | The header row is a `row` too. The `#` cell's link is named `#<index>`, so the exact title only matches the Title cell (2026-12-06).          |
-| Login password                  | `getByLabel('Password', { exact: true })`                                                                                                         | The "Show the password" toggle also matches a non-exact label.                                                                                |
-| Task description                | `getByLabel(/^Enter a description/)`                                                                                                              | The tiptap editor is a contenteditable `div` with an `aria-label` but no `textbox` role.                                                      |
-| Description section (gate)      | `getByRole('heading', { name: 'Description', level: 2 }).locator('xpath=..')`                                                                     | Scope for the "Saved!" gate. Not exact: while "Saved!" shows, the heading's name is "Description Saved!" (2026-12-07).                        |
-| Success toast scope (gate)      | `page.locator('body')`                                                                                                                            | The toast renders outside `main`, as a `div` with no role (2026-12-07). Used only as the scope that `untilShown()` watches.                   |
-| List empty state                | `getByText('This project is currently empty.')` in `main` (not exact)                                                                             | A plain paragraph with no role that also holds the "Create a task." button, so the text is matched as a substring (2026-12-07).               |
-| Toast message (`Notifications`) | `getByRole('status').filter({ hasText })`                                                                                                         | Toasts sit in a global `role="status"` region outside `main`; the task view also has an empty sr-only status, so filter by text (2026-12-07). |
-| Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.     |
-| Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                          |
-| Share dialog "Share" (users)    | `div` that `has` the "Shared with these users" heading and `hasNot` the teams heading, then `getByRole('button', { name: 'Share', exact: true })` | The user and team sections each have a "Share" button with identical markup and no landmark; this scoping matches exactly one section.        |
-| Share dialog "Share" (teams)    | the mirror of the users section: `has` the teams heading, `hasNot` the users heading                                                              | Same reason; used for the keyboard Tab order (2026-12-07).                                                                                    |
-| Login form (ARIA snapshot)      | `#loginform` in `main`                                                                                                                            | The form has no role or name of its own (a `form` without a name is not a landmark); its stable id is the only handle (2026-12-07).           |
-| Task header (ARIA snapshot)     | `getByRole('heading', { name: 'Title', level: 1 }).locator('xpath=..')` (`div.heading`)                                                           | The "#<index>" button and the h1 share a parent with no role or landmark (2026-12-07).                                                        |
-| List loading state              | `main.locator('.loader-container.is-loading')`                                                                                                    | The loading state is CSS only: no `aria-busy`, no progressbar/status role, no text (F-030, 2026-12-07).                                       |
-| Busy regions (`AppShell`)       | `page.locator('[aria-busy="true"]')`                                                                                                              | `aria-busy` is a state, not a role, so no role query finds it. Used to assert that nothing is marked busy (F-030).                            |
-| Focused element (`Keyboard`)    | `page.locator(':focus')`, `scope.locator(':focus')`                                                                                               | Playwright has no role query for focus. Matches nothing while focus is on the document or has left the page (2026-12-07).                     |
+| Element                         | Locator                                                                                                                                           | Why                                                                                                                                             |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Login "Stay logged in" (click)  | `getByText('Stay logged in', { exact: true })` (the label)                                                                                        | `check()` on the checkbox reports "did not change its state"; clicking the label works. State is still read from `getByRole('checkbox')`.       |
+| List "Mark '…' as done" (click) | `getByRole('checkbox', { name }).locator('xpath=..')`                                                                                             | The input is `is-sr-only` (0.125 px, clipped), so Playwright sees it as outside the viewport. Its parent `<label>` has only an SVG, no text.    |
+| List task row                   | none: task link and checkbox by name                                                                                                              | Rows are `div`s inside `ul.tasks`, with no `listitem` role. Do not build a row locator.                                                         |
+| Kanban card                     | `listitem` with an h3, `hasNot` an h2                                                                                                             | Bucket `listitem`s contain card headings too; excluding items with an h2 (the bucket name) keeps only cards.                                    |
+| Table data row                  | `row` `hasNot` a `columnheader`; one task: `has` its title `link` (exact)                                                                         | The header row is a `row` too. The `#` cell's link is named `#<index>`, so the exact title only matches the Title cell (2026-12-06).            |
+| Login password                  | `getByLabel('Password', { exact: true })`                                                                                                         | The "Show the password" toggle also matches a non-exact label.                                                                                  |
+| Task description                | `getByLabel(/^Enter a description/)`                                                                                                              | The tiptap editor is a contenteditable `div` with an `aria-label` but no `textbox` role.                                                        |
+| Description section (gate)      | `getByRole('heading', { name: 'Description', level: 2 }).locator('xpath=..')`                                                                     | Scope for the "Saved!" gate. Not exact: while "Saved!" shows, the heading's name is "Description Saved!" (2026-12-07).                          |
+| Success toast scope (gate)      | `page.locator('body')`                                                                                                                            | The toast renders outside `main`, as a `div` with no role (2026-12-07). Used only as the scope that `untilShown()` watches.                     |
+| List empty state                | `getByText('This project is currently empty.')` in `main` (not exact)                                                                             | A plain paragraph with no role that also holds the "Create a task." button, so the text is matched as a substring (2026-12-07).                 |
+| Toast message (`Notifications`) | `getByRole('status').filter({ hasText })`                                                                                                         | Toasts sit in a global `role="status"` region outside `main`; the task view also has an empty sr-only status, so filter by text (2026-12-07).   |
+| Due date day                    | `getByRole('button', { name: 'February 15, 2027' })` in dialog                                                                                    | Day buttons are named by their en-US long date, so the locale is pinned to `en-US`. The Year textbox needs Enter before the grid updates.       |
+| Share dialog "no users" text    | `getByText('Not shared with any users yet.', { exact: true })` in the dialog                                                                      | A plain paragraph with no role. The teams section has a twin "… any teams yet.", so the match is exact (2026-12-06).                            |
+| Share dialog "Share" (users)    | `div` that `has` the "Shared with these users" heading and `hasNot` the teams heading, then `getByRole('button', { name: 'Share', exact: true })` | The user and team sections each have a "Share" button with identical markup and no landmark; this scoping matches exactly one section.          |
+| Share dialog "Share" (teams)    | the mirror of the users section: `has` the teams heading, `hasNot` the users heading                                                              | Same reason; used for the keyboard Tab order (2026-12-07).                                                                                      |
+| Login form (ARIA snapshot)      | `#loginform` in `main`                                                                                                                            | The form has no role or name of its own (a `form` without a name is not a landmark); its stable id is the only handle (2026-12-07).             |
+| Task header (ARIA snapshot)     | `getByRole('heading', { name: 'Title', level: 1 }).locator('xpath=..')` (`div.heading`)                                                           | The "#<index>" button and the h1 share a parent with no role or landmark (2026-12-07).                                                          |
+| List loading state              | `main.locator('.loader-container.is-loading')`                                                                                                    | The loading state is CSS only: no `aria-busy`, no progressbar/status role, no text (F-030, 2026-12-07).                                         |
+| Busy regions (`AppShell`)       | `page.locator('[aria-busy="true"]')`                                                                                                              | `aria-busy` is a state, not a role, so no role query finds it. Used to assert that nothing is marked busy (F-030).                              |
+| Share dialog card (screenshot)  | `share.root.getByRole('banner').locator('xpath=..')` (`div.card`)                                                                                 | The `<dialog>` covers the whole viewport (page behind included); its 640 × 582 content card has no role, only the dialog's banner (2026-12-07). |
+| Focused element (`Keyboard`)    | `page.locator(':focus')`, `scope.locator(':focus')`                                                                                               | Playwright has no role query for focus. Matches nothing while focus is on the document or has left the page (2026-12-07).                       |
 
 ## Mocked tests (`tests/ui/mocked/`, `src/ui/mocks.ts`)
 
@@ -350,6 +353,60 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
   nothing) instead of reaching the page behind. Focus after a view change is F-031.
 - Loading (`loading-state.spec.ts`): the List's loading state is not exposed (F-030).
 
+## Visual tests (`tests/visual/`, `src/ui/visual.ts`, `scripts/visual-docker.mjs`)
+
+- **Why Docker:** screenshots depend on the OS, fonts and Chromium build, so baselines rendered on
+  Windows would never match Linux CI. Every screenshot (baseline or comparison) is rendered in the
+  official image `mcr.microsoft.com/playwright:v1.65.2-noble`, pinned by its index digest
+  `sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` and run as
+  `--platform linux/amd64` (an arm64 host would get another Chromium build). The tag must equal the
+  exact `@playwright/test` version; the script fails otherwise. On a Playwright upgrade change
+  `IMAGE_TAG` and `IMAGE_DIGEST` in the script together, then regenerate the baselines.
+- **Never commit baselines generated on the host.** Only container output is ever committed. On the
+  host the `visual` project fails every test at once (`visualTest`'s auto fixture checks
+  `VISUAL_IN_DOCKER`, which only the script sets) before any page opens, so nothing is written.
+  `npm test` leaves the project out; a bare `npx playwright test` includes it and fails with that
+  message.
+- **The script** (`npm run test:visual`, extra args after `--`, e.g. `-- --repeat-each=10`): finds the
+  running vikunja container with `docker compose ps`, then `docker run --rm --init --ipc=host` with
+  the repo mounted at `/work`, a named volume `vikunja-e2e-visual-node-modules` over
+  `/work/node_modules` (the host's Windows modules are never used; `npm ci --ignore-scripts` runs
+  in the container only when the lockfile or the image changed, about 5-10 s), and
+  `--network container:<vikunja>`. Env is passed by name (`--env VIKUNJA_TESTING_TOKEN`), so no
+  value appears in the command line or logs. The exit code is Playwright's. Global setup resets the
+  data, as in every run: do not run it while other tests run.
+- **Networking:** the frontend calls its public URL `http://localhost:3456` (`API_URL` baked into
+  `index.html` from `VIKUNJA_SERVICE_PUBLICURL`). Sharing vikunja's network namespace makes
+  `localhost:3456` inside the container Vikunja itself, on Docker Desktop and on Linux runners alike.
+  `host.docker.internal` would load the page but every API call would go to the container's own
+  localhost (and it does not exist on Linux by default). So `VIKUNJA_PORT` must be 3456; the script
+  fails otherwise.
+- **Updating baselines** (the user's call; the integrity hook blocks it for Claude):
+  `npm run test:visual:update`, then review the PNGs in `tests/visual/__screenshots__/` and commit
+  them. Snapshot path: `tests/visual/__screenshots__/<spec file>/<name>.png`, no platform suffix.
+- **Settings** (project `visual`): Desktop Chrome 1280 × 720, `en-US`, UTC, service workers blocked,
+  no storage state (fresh user per test via `isolatedSession`, or logged out), `animations:
+'disabled'`, `caret: 'hide'`, `scale: 'css'`. Chromium runs with `--num-raster-threads=1
+--disable-partial-raster`: without them rounded corners differed by one colour unit in 1-4 pixels
+  in 22 of 60 shots under 4 workers; with them 0 of 180. Before each shot, `untilAnimationsSettled()`
+  waits for finite CSS transitions (an autofocused input starts 6; without the wait 2 of 20 loads
+  differed). `freezeClock()` fixes `Date` at `VISUAL_NOW` (2026-12-01T12:00Z) so relative due dates
+  ("Due in 2 months") never drift; it lies in the past, so the JWT always looks unexpired.
+- **Tolerance: zero** (`maxDiffPixels: 0`, `threshold: 0`). Never raise it to hide a change.
+- **Masks** (all in `VisualMasks`, `src/ui/visual.ts`; the reason is next to each): the whole app
+  header (the random username, and the centred title and icons shift with its rendered width, even
+  with a digits-only name or only the user menu masked); the comment box avatar (username initial and
+  colour); "Created … by <username>" in the task view. Titles, task indexes (#1-#3 in a fresh
+  project) and dates under the frozen clock are not masked, so seeds are fixed, not unique.
+- **Screenshots (6):** login page, empty project, List with 3 tasks (one due), Kanban (full pages),
+  task detail (the 1280 × 720 viewport), share dialog (its content card only).
+- **Reading a failure:** the message names the expected file and the `-actual.png` and `-diff.png`
+  in `test-results/visual/<test>/`; the HTML report is in `playwright-report/visual/` (in CI the
+  artifact `visual-<run_id>-<attempt>`, uploaded on failure only). Diff pixels are red in the diff
+  image.
+- **Not covered:** other browsers, other viewports, dark mode, other locales, hover and focus styles
+  beyond the autofocused input, the header (masked).
+
 ## Code rules
 
 - Config: import `env` from `src/config/env.ts` (Zod-validated). Reading `process.env` anywhere else is
@@ -376,7 +433,9 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
   `test.describe`) unless that line or the line above contains `finding(`, an `F-0NN` id or a
   `// reason:` comment. Lines that already exist are not flagged. It also blocks Bash/PowerShell
   commands with `--update-snapshots`, or with a standalone `-u` when the command runs Playwright
-  (`playwright`, `npm test`, `npm run test*`). Snapshot updates are the user's call.
+  (`playwright`, `npm test`, `npm run test*`), and any command that names the npm script
+  `test:visual:update` (so even a `grep` for that name is blocked; use the Grep tool). Snapshot
+  updates are the user's call.
 - `.githooks/pre-commit` (via `pre-commit.mjs`) blocks secret files and secrets in staged lines, runs
   `check:tests` on staged test files, then runs ESLint and a Prettier check on staged files.
 - Shared patterns: `scripts/lib/secret-patterns.mjs` and `scripts/lib/test-integrity.mjs` (the
@@ -441,6 +500,14 @@ diffs cleanly. Our rules live here instead.
    sits at the repo root, outside both paths, and the upload also lists `!**/.auth/**` as a
    backstop. Traces themselves can record request headers (bearer JWTs) and login bodies of the
    throwaway users; that is accepted because the stack and users exist only for that run.
+
+Job `visual` (separate, not a required check, 15-minute timeout): `npm ci`, secrets, stack up and
+wait as in `stack` (its own stack and data reset), then `npm run test:visual` (the same
+`scripts/visual-docker.mjs` as locally, in the pinned Playwright image; no browser on the runner).
+On failure only: stack logs, and an upload of `playwright-report/visual/` and `test-results/visual/`
+(HTML report, expected/actual/diff PNGs) as artifact `visual-<run_id>-<attempt>`, kept 7 days. It
+writes no `.auth/` (no `setup` project); `!**/.auth/**` is listed as a backstop. The `stack` job
+never runs the visual project (`npm test` lists its projects).
 
 On CI, Playwright uses the `github` and `html` reporters, 2 workers (4 vCPUs shared with one Vikunja,
 one Postgres and Chromium), retries twice and sets `failOnFlakyTests`, so a test that only passes on
