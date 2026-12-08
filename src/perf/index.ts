@@ -87,6 +87,14 @@ export async function recordMetric(measured: Measured, label: string, unit = 'ms
   await attach(label, { label, unit, asserted: false, ...measured });
 }
 
+/** Attaches per-load request logs (one array of lines per load), recorded, not asserted. */
+export async function recordRequests(
+  label: string,
+  loads: readonly (readonly string[])[],
+): Promise<void> {
+  await attach(label, { label, asserted: false, loads });
+}
+
 /**
  * Fails unless the median and/or p95 are within `budget`. The message names the metric, the measured
  * median/p95, the budget and the noise; the samples are attached as JSON (pass or fail).
