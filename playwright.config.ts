@@ -64,7 +64,7 @@ export default defineConfig({
     },
     {
       name: 'chromium',
-      testIgnore: ['api/**', 'setup/**', 'ui/mocked/**', 'visual/**'],
+      testIgnore: ['api/**', 'setup/**', 'ui/mocked/**', 'visual/**', 'perf/**'],
       dependencies: ['setup'],
       use: { ...browserUse, storageState: storageStatePath('owner') },
     },
@@ -74,6 +74,18 @@ export default defineConfig({
       testMatch: 'ui/mocked/**/*.spec.ts',
       dependencies: ['setup'],
       use: { ...browserUse, storageState: storageStatePath('owner') },
+    },
+    // Performance budgets against the real backend (src/perf, CLAUDE.md "Performance tests"). Serial
+    // (one worker, no parallel tests) so tests do not compete for CPU, and no retries, also on CI: a
+    // retry would hide slowness. Not part of `npm test`; run with `npm run test:perf`. No `setup`
+    // dependency: users come from the API fixtures, browsers from coldContext/isolatedSession.
+    {
+      name: 'perf',
+      testMatch: 'perf/**/*.spec.ts',
+      fullyParallel: false,
+      workers: 1,
+      retries: 0,
+      use: { ...browserUse },
     },
     // Screenshot comparison, only inside the pinned Playwright image (scripts/visual-docker.mjs,
     // CLAUDE.md "Visual tests"). Not part of `npm test` (its --project list leaves it out); run on
