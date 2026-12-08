@@ -28,12 +28,14 @@ if (!existsSync(resultsPath)) {
   lines.push('No merged results: no blob report was downloaded (did every shard fail to start?).');
 } else {
   const report = JSON.parse(readFileSync(resultsPath, 'utf8'));
-  const { expected = 0, unexpected = 0, flaky = 0, skipped = 0, duration = 0 } = report.stats ?? {};
+  // No duration: the merged `stats.duration` spans from the first shard's start to the last shard's
+  // end, so a slow runner (e.g. a 12-minute apt install) inflates it far beyond the test time.
+  const { expected = 0, unexpected = 0, flaky = 0, skipped = 0 } = report.stats ?? {};
   const tests = (report.suites ?? []).flatMap((suite) => collect(suite, [], []));
   lines.push(
-    '| Passed | Failed | Flaky | Skipped | Total | Duration (merge-reports) |',
-    '| --- | --- | --- | --- | --- | --- |',
-    `| ${expected} | ${unexpected} | ${flaky} | ${skipped} | ${tests.length} | ${(duration / 1000).toFixed(1)} s |`,
+    '| Passed | Failed | Flaky | Skipped | Total |',
+    '| --- | --- | --- | --- | --- |',
+    `| ${expected} | ${unexpected} | ${flaky} | ${skipped} | ${tests.length} |`,
     '',
     '`setup` runs once in every shard (each shard has its own stack), so it is counted once per shard.',
   );
