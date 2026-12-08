@@ -175,6 +175,56 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Publishes the merged HTML report of the latest push to main on GitHub Pages (CLAUDE.md "CI"),
+  # overwriting the previous one. Never on pull requests: their reports stay artifacts. `report`
+  # succeeds whenever the merge does, so a main run with failed tests still publishes its report.
+  # The report holds traces with the throwaway CI users' JWTs, passwords and refresh cookies (the
+  # stack is gone when the run ends); the audit of 2026-12-08 found no testing token, service secret
+  # or DB password in any trace, report file or attachment.
+  pages:
+    needs: [report]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.report.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job may deploy Pages (OIDC token for deploy-pages); every other job: contents: read.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      # The merged report artifact of THIS run (playwright-report/ and merged-report/).
+      - name: Download merged report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: playwright-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: site-artifact
+
+      # Backstop: never publish storage states or HAR files (CLAUDE.md "Mocked tests", HAR files).
+      - name: Refuse .auth directories and HAR files
+        run: |
+          found="$(find site-artifact \( -type d -name .auth -o -type f -iname '*.har' \) -print)"
+          if [ -n "$found" ]; then
+            echo "::error::The report contains a .auth directory or a HAR file; not publishing."
+            echo "$found"
+            exit 1
+          fi
+          test -f site-artifact/playwright-report/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site-artifact/playwright-report
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
   # The required check (repo ruleset), so the name must stay `stack`. It passes only if every
   # needed job succeeded: a failed, cancelled or skipped `lint` or `test` (any shard) fails it.
   # `if: always()` makes it run (and report) in all those cases instead of being skipped.
