@@ -3,6 +3,8 @@ import type { Locator, Page } from '@playwright/test';
 /** `/login`. Only for the UI login tests; every other test starts logged in through storage state. */
 export class LoginPage {
   readonly page: Page;
+  /** The login form, by its stable id (for the ARIA snapshot of the form only). */
+  readonly form: Locator;
   readonly heading: Locator;
   readonly username: Locator;
   /** exact: the "Show the password" toggle button also has "password" in its label. */
@@ -17,6 +19,7 @@ export class LoginPage {
   constructor(page: Page) {
     this.page = page;
     const main = page.getByRole('main');
+    this.form = main.locator('#loginform');
     this.heading = main.getByRole('heading', { name: 'Login', exact: true });
     this.username = main.getByLabel('Username Or Email Address');
     this.password = main.getByLabel('Password', { exact: true });

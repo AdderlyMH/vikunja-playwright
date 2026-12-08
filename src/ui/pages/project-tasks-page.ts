@@ -45,6 +45,14 @@ export class ProjectTasksPage {
   readonly emptyState: Locator;
   /** The "Create a task." button inside the empty state. */
   readonly createTaskButton: Locator;
+  /** The 16 × 16 px icon button next to "Add a task…" that explains the magic prefixes (F-023). */
+  readonly magicPrefixHelp: Locator;
+  /**
+   * Fallback (CSS): the List view's loading state. It is CSS only: the view's container gets
+   * `loader-container is-loading` about 250 ms after its task request starts, with no `aria-busy`,
+   * no progressbar or status role and no text (docs/findings.md F-030, checked 2026-12-07).
+   */
+  readonly loadingIndicator: Locator;
   readonly taskDetail: TaskDetail;
   readonly kanban: KanbanBoard;
 
@@ -62,6 +70,10 @@ export class ProjectTasksPage {
     this.clearFilters = this.filtersDialog.getByRole('button', { name: 'Clear Filters' });
     this.emptyState = this.main.getByText('This project is currently empty.');
     this.createTaskButton = this.main.getByRole('button', { name: 'Create a task.', exact: true });
+    this.magicPrefixHelp = this.main.getByRole('button', {
+      name: 'Use magic prefixes to define due dates, assignees and other task properties.',
+    });
+    this.loadingIndicator = this.main.locator('.loader-container.is-loading');
     this.taskDetail = new TaskDetail(page);
     this.kanban = new KanbanBoard(page, this.main);
   }
