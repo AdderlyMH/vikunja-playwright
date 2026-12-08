@@ -82,6 +82,8 @@ node_modules/
 test-results/
 playwright-report/
 blob-report/
+all-blob-reports/
+merged-report/
 .auth/
 .cache/
 .playwright-mcp/

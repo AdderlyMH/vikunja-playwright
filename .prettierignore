@@ -3,6 +3,8 @@ package-lock.json
 test-results/
 playwright-report/
 blob-report/
+all-blob-reports/
+merged-report/
 .playwright-mcp/
 openapi/
 .idea/
