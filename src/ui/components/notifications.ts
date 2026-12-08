@@ -21,4 +21,13 @@ export class Notifications {
   message(text: string): Locator {
     return this.page.getByRole('status').filter({ hasText: text });
   }
+
+  /**
+   * The status region while it shows any error toast (every error toast starts with the title
+   * "Error"). For "no error was shown" checks: an error toast stays about 11 s, so poll its count
+   * with `expectSteady` right after the step instead of checking once.
+   */
+  get errors(): Locator {
+    return this.message('Error');
+  }
 }

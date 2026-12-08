@@ -37,6 +37,14 @@ export class ProjectTasksPage {
   readonly filterQuery: Locator;
   readonly showResults: Locator;
   readonly clearFilters: Locator;
+  /**
+   * Fallback (text): the List view's empty state "This project is currently empty." is a plain
+   * paragraph with no role; it also holds the "Create a task." button, so the match is not exact
+   * (checked 2026-12-07).
+   */
+  readonly emptyState: Locator;
+  /** The "Create a task." button inside the empty state. */
+  readonly createTaskButton: Locator;
   readonly taskDetail: TaskDetail;
   readonly kanban: KanbanBoard;
 
@@ -52,6 +60,8 @@ export class ProjectTasksPage {
     this.filterQuery = this.filtersDialog.getByRole('textbox', { name: 'Filter query' });
     this.showResults = this.filtersDialog.getByRole('button', { name: 'Show results' });
     this.clearFilters = this.filtersDialog.getByRole('button', { name: 'Clear Filters' });
+    this.emptyState = this.main.getByText('This project is currently empty.');
+    this.createTaskButton = this.main.getByRole('button', { name: 'Create a task.', exact: true });
     this.taskDetail = new TaskDetail(page);
     this.kanban = new KanbanBoard(page, this.main);
   }

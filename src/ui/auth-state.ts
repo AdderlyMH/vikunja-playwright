@@ -49,6 +49,18 @@ export function readUiUsers(): UiUsers {
   }
 }
 
+/**
+ * An unsigned, JWT-shaped token for `userId` whose `exp` lies `secondsAgo` in the past. The frontend
+ * only decodes the token to read `exp` (it never verifies the signature), so in localStorage this
+ * makes it treat the session as expired and call `POST /user/token/refresh` first (checked
+ * 2026-12-07). The API rejects it with 401, which is fine: it is never meant to reach the API.
+ */
+export function expiredJwt(userId: number, secondsAgo = 3600): string {
+  const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const exp = Math.floor(Date.now() / 1000) - secondsAgo;
+  return `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ id: userId, exp, type: 1 })}.${part({ unsigned: true })}`;
+}
+
 export type StorageState = Exclude<BrowserContextOptions['storageState'], string | undefined>;
 type Cookie = StorageState['cookies'][number];
 

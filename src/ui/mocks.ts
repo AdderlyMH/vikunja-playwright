@@ -22,6 +22,8 @@ export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export interface ApiRoute {
   readonly method: RouteMethod;
   readonly path: RegExp;
+  /** Label in `Mocks.sequence()`; defaults to "METHOD /path-regex/". */
+  readonly name?: string;
 }
 
 /** `GET /api/v2/projects/{id}/views/{view}/tasks`: the tasks of a project view (List, Table, …). */
@@ -31,10 +33,10 @@ export const TOKEN_REFRESH = /^\/api\/v2\/user\/token\/refresh$/;
 
 /** The operations the mocked tests alter (checked against the 2.8.0 UI, 2026-12-07). */
 export const API_ROUTES = {
-  taskPatch: { method: 'PATCH', path: TASK_PATCH },
-  taskBulkCreate: { method: 'POST', path: TASK_BULK_CREATE },
-  viewTasks: { method: 'GET', path: VIEW_TASKS },
-  tokenRefresh: { method: 'POST', path: TOKEN_REFRESH },
+  taskPatch: { method: 'PATCH', path: TASK_PATCH, name: 'taskPatch' },
+  taskBulkCreate: { method: 'POST', path: TASK_BULK_CREATE, name: 'taskBulkCreate' },
+  viewTasks: { method: 'GET', path: VIEW_TASKS, name: 'viewTasks' },
+  tokenRefresh: { method: 'POST', path: TOKEN_REFRESH, name: 'tokenRefresh' },
 } as const satisfies Record<string, ApiRoute>;
 
 /** A response for `route.fulfill()`. */
@@ -46,6 +48,7 @@ export interface MockResponse {
 
 const PROBLEM_TITLES: Readonly<Record<number, string>> = {
   400: 'Bad Request',
+  401: 'Unauthorized',
   403: 'Forbidden',
   404: 'Not Found',
   500: 'Internal Server Error',
@@ -58,7 +61,7 @@ const PROBLEM_TITLES: Readonly<Record<number, string>> = {
  * `$schema` URL, which the app does not read, so it is left out.
  */
 export function problem(
-  status: 400 | 403 | 404 | 500 | 503,
+  status: 400 | 401 | 403 | 404 | 500 | 503,
   detail: string,
   code?: number,
 ): MockResponse {
@@ -76,6 +79,21 @@ export const SERVER_ERROR = problem(500, 'unexpected error occurred');
 
 /** 403 on `PATCH /tasks/{id}` by a user without write access (captured 2026-12-07; F-010). */
 export const FORBIDDEN = problem(403, "You don't have the permission to see this");
+
+/**
+ * 401 from `POST /user/token/refresh` with a spent (already rotated) refresh cookie: problem+json,
+ * code 16002 (captured 2026-12-07). Without any cookie the API answers code 16005 "No refresh token
+ * provided." instead.
+ */
+export const REFRESH_REJECTED = problem(401, 'Invalid or expired refresh token.', 16002);
+
+/**
+ * 200 from `POST /user/token/refresh` with a new JWT: the real body is `{ "$schema": …, "token": … }`
+ * (seen in a HAR, 2026-12-07); the app reads only `token`.
+ */
+export function tokenResponse(token: string): MockResponse {
+  return { status: 200, contentType: 'application/json', body: JSON.stringify({ token }) };
+}
 
 /** 401 from the auth middleware: `application/json` in the v1 shape, not problem+json (F-001). */
 export const LEGACY_401: MockResponse = {
@@ -106,6 +124,8 @@ export interface HeldRoute extends MockedRoute {
 export interface Mocks {
   /** Answers every matching request with `response` (a real error shape, see `problem()`). */
   failWith(route: ApiRoute, response: MockResponse): Promise<MockedRoute>;
+  /** Answers every matching request with `response`, for forced successes (`tokenResponse()`). */
+  answerWith(route: ApiRoute, response: MockResponse): Promise<MockedRoute>;
   /** Fails every matching request at the network level ("Failed to fetch" in the app). */
   abortWith(route: ApiRoute, code: 'failed' | 'internetdisconnected'): Promise<MockedRoute>;
   /**
@@ -119,6 +139,12 @@ export interface Mocks {
   goOffline(): Promise<() => Promise<void>>;
   /** Removes every route on the page, aborts held requests and goes back online (fixture teardown). */
   dispose(): Promise<void>;
+  /**
+   * Every request handled by any mock of this page, in arrival order, by route name. Use it to pin
+   * an order exactly when a total is timing-dependent: the app refreshes once or twice on load
+   * (2026-12-07), but exactly once after each 401.
+   */
+  sequence(): string[];
 }
 
 type Respond = (route: Route) => Promise<void>;
@@ -127,6 +153,7 @@ type Respond = (route: Route) => Promise<void>;
 export function createMocks(page: Page): Mocks {
   const context: BrowserContext = page.context();
   const disposers: (() => Promise<void>)[] = [];
+  const handled: string[] = [];
   let offline = false;
 
   async function install(route: ApiRoute, respond: Respond): Promise<MockedRoute> {
@@ -139,6 +166,7 @@ export function createMocks(page: Page): Mocks {
         return;
       }
       calls++;
+      handled.push(route.name ?? `${route.method} ${String(route.path)}`);
       await respond(intercepted);
     };
     await page.route(matcher, handler);
@@ -153,6 +181,8 @@ export function createMocks(page: Page): Mocks {
 
   return {
     failWith: (route, response) => install(route, (intercepted) => intercepted.fulfill(response)),
+
+    answerWith: (route, response) => install(route, (intercepted) => intercepted.fulfill(response)),
 
     abortWith: (route, code) => install(route, (intercepted) => intercepted.abort(code)),
 
@@ -205,6 +235,8 @@ export function createMocks(page: Page): Mocks {
         offline = false;
       };
     },
+
+    sequence: () => [...handled],
 
     async dispose() {
       // Held requests first, so their handlers finish; then every mock; then anything else routed.
