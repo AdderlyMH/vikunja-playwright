@@ -140,7 +140,12 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
     logged in; if it fails (e.g. a reused cookie), the app goes to `/login` (checked 2026-12-07 with
     a forced-expired JWT and a valid or a stale refresh cookie).
   - Other localStorage keys (`API_URL`, `serverClockOffset`, menu state) are UI preferences.
-- Projects: `setup` runs `tests/setup/auth.setup.ts` once per run, serially, after global setup. It
+- Projects: `setup` runs `tests/setup/auth.setup.ts` once per run, serially, after global setup
+  (also under `npm test -- --repeat-each=N`, as in the nightly run: Playwright repeats only
+  top-level projects, and `setup` is a dependency of `chromium` and `mocked`, so it runs once;
+  265 tests = 88 × 3 + 1). Running `--project=setup --repeat-each=N` (setup as a top-level project)
+  is **unsupported**: the repeats run concurrently and write the same `.auth/` files (observed
+  2026-12-08; the files still matched `users.json` in 5 of 5 runs, but only by timing). It
   registers an owner and a member through the API (random passwords from `buildUserCredentials()`),
   logs in with `long_token: true` in a fresh request context, puts the JWT and the refresh cookies
   into a browser context, loads `/` until the user menu shows, and saves `.auth/owner.json`,
@@ -664,6 +669,44 @@ uploaded: it sits at the repo root, outside every uploaded path, and every uploa
 `!**/.auth/**` as a backstop. HAR files stay in `.cache/har/` and are never attached. Traces (inside
 the blobs and the merged HTML report) can record request headers (bearer JWTs) and login bodies of
 the throwaway users; that is accepted because the stack and users exist only for that run.
+
+**Nightly strict run** (`.github/workflows/nightly.yml`, separate from `ci.yml`, so the required
+`stack` check is unaffected; not a required check). Triggers: `schedule` at 08:17 UTC daily
+(outside 06:00-09:00 Pacific, not on the hour) and `workflow_dispatch` with an optional `seed`
+input; nothing else. **A scheduled workflow only runs from the default branch**, so its first real
+run is a manual dispatch (Actions → Nightly (strict) → Run workflow) after the Phase 6 merge.
+
+- Jobs: `seed` (picks the shuffle seed: the `seed` input, else the run id; digits only), `test`
+  (2 shards, 25 minutes each: three repeats plus the apt variance above) and `report`, with the same
+  steps as `ci.yml` `test` and `report`. The steps are **duplicated on purpose** (a comment in the
+  file says so): a reusable workflow called from `ci.yml` would rename its jobs to
+  `<caller> / <job>`, and with them the required `stack` check. Change a step in both files.
+- Command per shard: `npm test -- --shard=<n>/2 --reporter=blob,list --retries=0 --repeat-each=3
+--shuffle=<seed> --trace=retain-on-failure`. No retries (overrides the config's 2 on CI), so a
+  test that fails once fails the run; there is no "flaky" state left for `failOnFlakyTests`. Every
+  test runs 3 times except `setup`, a dependency that Playwright does not repeat (once per shard,
+  see the UI test layer); so a shard has 133 tests (88 × 3 / 2 + 1). Global setup still resets
+  once per shard.
+- Traces: the config records them `on-first-retry`, which never happens with `--retries=0`, so the
+  command adds `--trace=retain-on-failure`: every test is traced, and the trace is kept for
+  **failed attempts only** (in the blob and the merged report); passing tests leave none.
+- **The seed:** Playwright accepts any string (`--shuffle [seed]`; it sorts test groups by SHA-1 of
+  seed + test id; without a value each shard draws its own random seed). Both shards get the same
+  seed from the `seed` job. It is printed in the `seed` job log, in each shard's step name and log
+  (`Shuffle seed: <n>`, and the list reporter's `…, shuffle seed <n>`), and in the `report` job
+  summary with the command to reproduce it. The merged report's metadata keeps only one shard's
+  seed, so it is not used. **The seed fixes the order tests are handed out, not the timing or
+  which worker gets which test.** A failing night is reproduced with the same seed and
+  `--repeat-each=3` (`--retries=0`, `--workers=2` as on CI, optionally the same `--shard`), but it
+  may not fail every time.
+- Artifacts: `blob-report-<n>` (1 day) and `nightly-report-<run_id>-<attempt>` (merged HTML report
+  and `merged-report/results.json`, 14 days). **Not published on Pages** (Pages shows the latest
+  `ci.yml` run on `main` only). Permissions `contents: read` on every job, same pinned SHAs, no
+  secrets (the same `scripts/ci-make-env.mjs` throwaway values).
+- **Notifications:** none beyond GitHub's own e-mail for a failed scheduled run (sent to the user
+  who last changed the cron schedule).
+- The UI storage state's JWT lasts 600 s (Known unknowns #12); a strict run stays far below that today: locally
+  shard 1/2 took 46 s and shard 2/2 174 s (133 tests each, all passed, 2026-12-08).
 
 Job `visual` (separate, not a required check, 15-minute timeout): `npm ci`, secrets, stack up and
 wait as in `test` (its own stack and data reset), then `npm run test:visual` (the same
