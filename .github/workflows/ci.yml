@@ -187,8 +187,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Only this job may deploy Pages (OIDC token for deploy-pages); every other job: contents: read.
+    # actions: read lets "Wait for the Pages artifact" list this run's artifacts.
     permissions:
       contents: read
+      actions: read
       pages: write
       id-token: write
     environment:
@@ -220,6 +222,29 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site-artifact/playwright-report
+
+      # deploy-pages looks the artifact up once. In runs 48392860034 and 48405092159 it started in the
+      # same second the upload finished and found 4 artifacts without github-pages (listed later).
+      # Poll the run's artifact list until github-pages shows, every 3 s for at most 60 s.
+      - name: Wait for the Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS_URL: ${{ github.api_url }}/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=github-pages
+        run: |
+          deadline=$((SECONDS + 60))
+          while :; do
+            count="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github+json' "$ARTIFACTS_URL" | jq -r '.total_count' || echo 0)"
+            if [ "${count:-0}" -ge 1 ] 2>/dev/null; then
+              echo "github-pages is listed (total_count=$count)."
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Artifact github-pages was not listed for run ${{ github.run_id }} within 60 s."
+              exit 1
+            fi
+            sleep 3
+          done
 
       - name: Deploy to GitHub Pages
         id: deployment
