@@ -57,9 +57,10 @@ separately: it rates the rule, not this app.
 | [F-032](#f-032) | `GET /projects` (unfiltered)                       | Saved filters come back as pseudo-projects with negative ids, on every page, not counted in `total`          | Medium   | `projects.spec.ts`                                                     |
 | [F-033](#f-033) | **UI behaviour:** add during the List's first load | A task added before the first task list arrives is never shown; the older list wins until a reload           | Medium   | `stale-list-overwrite.spec.ts` (mocked)                                |
 
-32 findings: 0 High, 11 Medium, 18 Low, 3 Info. F-015 to F-019 are UI behaviour of the 2.8.0 frontend;
-F-016 to F-019 were observed with failures **forced** through `page.route` or offline mode (see each
-entry). F-020 to F-031 are accessibility problems of the 2.8.0 frontend, observed on 2026-12-07
+33 findings: 0 High, 12 Medium, 18 Low, 3 Info. F-015 to F-019 and F-033 are UI behaviour of the
+2.8.0 frontend; F-016 to F-019 were observed with failures **forced** through `page.route` or offline
+mode, and F-033 with an order forced through `page.route`, the first task list's real answer
+delivered late (see each entry). F-020 to F-031 are accessibility problems of the 2.8.0 frontend, observed on 2026-12-07
 (Chromium, 1280 × 720, en-US); the axe ones were identical in every probe run (see each entry).
 
 ---
