@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { env } from './src/config/env.ts';
-import { storageStatePath } from './src/ui/auth-state.ts';
+import type { UiAuthOptions } from './src/fixtures/index.ts';
 
 // Browser projects: the date picker names days in the locale ("December 20, 2026") and stores a
 // picked date in the browser's local time, so both are pinned.
@@ -25,7 +25,7 @@ const VISUAL_REPORT = 'playwright-report/visual';
 
 // testIdAttribute is deliberately unset. Vikunja's production build probably strips
 // data-cy (see CLAUDE.md "Known unknowns"). Use roles, labels and ids.
-export default defineConfig({
+export default defineConfig<UiAuthOptions>({
   testDir: './tests',
   fullyParallel: true,
   forbidOnly: env.isCI,
@@ -56,29 +56,25 @@ export default defineConfig({
       testMatch: 'api/**/*.spec.ts',
       use: { baseURL: env.apiV2BaseUrl },
     },
-    // Registers the UI users once per run and writes .auth/ (see src/ui/auth-state.ts).
-    {
-      name: 'setup',
-      testMatch: 'setup/**/*.setup.ts',
-      use: browserUse,
-    },
+    // UI against the real backend. uiAuth 'owner': every test's page gets a fresh API login of this
+    // worker's owner (its own JWT and refresh cookie; src/fixtures/index.ts). No setup project and no
+    // storage state on disk: a shared single-use refresh cookie sent every context after the first to
+    // /login once its JWT expired (Known unknown 12).
     {
       name: 'chromium',
-      testIgnore: ['api/**', 'setup/**', 'ui/mocked/**', 'visual/**', 'perf/**'],
-      dependencies: ['setup'],
-      use: { ...browserUse, storageState: storageStatePath('owner') },
+      testIgnore: ['api/**', 'ui/mocked/**', 'visual/**', 'perf/**'],
+      use: { ...browserUse, uiAuth: 'owner' },
     },
     // Real frontend, API responses altered with page.route (src/ui/mocks.ts). Tagged @mocked.
     {
       name: 'mocked',
       testMatch: 'ui/mocked/**/*.spec.ts',
-      dependencies: ['setup'],
-      use: { ...browserUse, storageState: storageStatePath('owner') },
+      use: { ...browserUse, uiAuth: 'owner' },
     },
     // Performance budgets against the real backend (src/perf, CLAUDE.md "Performance tests"). Serial
     // (one worker, no parallel tests) so tests do not compete for CPU, and no retries, also on CI: a
-    // retry would hide slowness. Not part of `npm test`; run with `npm run test:perf`. No `setup`
-    // dependency: users come from the API fixtures, browsers from coldContext/isolatedSession.
+    // retry would hide slowness. Not part of `npm test`; run with `npm run test:perf`. uiAuth
+    // stays 'none': users come from the API fixtures, browsers from coldContext/isolatedSession.
     {
       name: 'perf',
       testMatch: 'perf/**/*.spec.ts',
@@ -89,8 +85,8 @@ export default defineConfig({
     },
     // Screenshot comparison, only inside the pinned Playwright image (scripts/visual-docker.mjs,
     // CLAUDE.md "Visual tests"). Not part of `npm test` (its --project list leaves it out); run on
-    // the host, its tests fail at once (visualTest's guard) and write nothing. No `setup`
-    // dependency: every test logs in as a fresh user (isolatedSession) or is logged out.
+    // the host, its tests fail at once (visualTest's guard) and write nothing. uiAuth
+    // stays 'none': every test logs in as a fresh user (isolatedSession) or is logged out.
     {
       name: 'visual',
       testMatch: 'visual/**/*.spec.ts',

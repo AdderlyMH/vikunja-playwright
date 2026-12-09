@@ -17,7 +17,7 @@
     "reset:hard": "docker compose down -v && npm run stack:up",
     "spec:fetch": "node scripts/fetch-openapi.ts",
     "prepare": "node scripts/install-git-hooks.mjs",
-    "test": "playwright test --pass-with-no-tests --project=api --project=setup --project=chromium --project=mocked",
+    "test": "playwright test --pass-with-no-tests --project=api --project=chromium --project=mocked",
     "test:perf": "playwright test --project=perf",
     "perf:k6:smoke": "node scripts/k6-docker.mjs smoke",
     "perf:k6:load": "node scripts/k6-docker.mjs load",

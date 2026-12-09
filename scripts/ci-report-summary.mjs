@@ -37,7 +37,7 @@ if (!existsSync(resultsPath)) {
     '| --- | --- | --- | --- | --- |',
     `| ${expected} | ${unexpected} | ${flaky} | ${skipped} | ${tests.length} |`,
     '',
-    '`setup` runs once in every shard (each shard has its own stack), so it is counted once per shard.',
+    'Each shard ran on its own stack. Every test is counted once: there is no `setup` project (the UI users are registered per worker).',
   );
   const section = (heading, status) => {
     const matching = tests.filter((test) => test.status === status);
