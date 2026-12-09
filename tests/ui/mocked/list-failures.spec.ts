@@ -138,7 +138,7 @@ test.describe('List and session failures', { tag: ['@ui', '@mocked'] }, () => {
 
     // 2. [UI] Open the List view while its task list is held before it reaches the backend.
     const list = await mocks.hold(API_ROUTES.viewTasks);
-    await tasksPage.goto(project.id);
+    await tasksPage.goto(project.id, { waitForList: false });
     await list.arrived();
 
     // 3. [UI] While held: the view is there, but it shows neither tasks nor the empty state.

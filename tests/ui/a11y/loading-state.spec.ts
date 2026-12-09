@@ -19,7 +19,7 @@ test.describe('Loading state', { tag: ['@ui', '@a11y'] }, () => {
 
       // 2. [UI] Open the List view with its task request held.
       const list = await mocks.hold(API_ROUTES.viewTasks);
-      await tasksPage.goto(project.id);
+      await tasksPage.goto(project.id, { waitForList: false });
       await list.arrived();
 
       // 3. [UI] The CSS spinner shows, but nothing tells assistive technology: no aria-busy, no

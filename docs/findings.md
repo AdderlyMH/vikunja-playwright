@@ -55,6 +55,7 @@ separately: it rates the rule, not this app.
 | [F-030](#f-030) | **UI a11y:** List view loading                     | The loading state is a CSS spinner only: no `aria-busy`, progressbar or status text                          | Low      | `loading-state.spec.ts`                                                |
 | [F-031](#f-031) | **UI a11y:** focus after a view change             | Opening a task drops focus; Escape on the share dialog puts it on "Add a task…", not on the opener           | Low      | `keyboard.spec.ts`                                                     |
 | [F-032](#f-032) | `GET /projects` (unfiltered)                       | Saved filters come back as pseudo-projects with negative ids, on every page, not counted in `total`          | Medium   | `projects.spec.ts`                                                     |
+| [F-033](#f-033) | **UI behaviour:** add during the List's first load | A task added before the first task list arrives is never shown; the older list wins until a reload           | Medium   | `stale-list-overwrite.spec.ts` (mocked)                                |
 
 32 findings: 0 High, 11 Medium, 18 Low, 3 Info. F-015 to F-019 are UI behaviour of the 2.8.0 frontend;
 F-016 to F-019 were observed with failures **forced** through `page.route` or offline mode (see each
@@ -771,3 +772,37 @@ Our contract accepts a negative id only for list entries (`ProjectListEntrySchem
 **Reproduce:** `node scripts/repro/f-032.ts`. It registers a throwaway user, creates one project,
 lists projects unfiltered and prints the items, `total`, the saved filter behind the negative id and
 the items of a page past `total_pages`. By hand: register and log in, then `GET /api/v2/projects`.
+
+## F-033
+
+**UI behaviour** (the 2.8.0 frontend, not the API). Observed 2026-12-09.
+**Endpoints:** `GET /api/v2/projects/{id}/views/{view}/tasks` (the List view's first task load) and
+`POST /api/v2/projects/{id}/tasks/bulk` ("Add a task…").
+**Spec says:** nothing relevant: both requests are answered correctly (200 with the project's tasks at
+that moment, 201 for the create).
+**Actual:** "Add a task…" is usable while the List's first task request is still in flight. A task
+added in that window is created (201, the text box is cleared) but **never shown**: while the load is
+pending the List shows its spinner and not the new task (5 of 5 in a probe that waited 5 s for it), and
+when the load's answer arrives, the List renders that answer, which was produced before the create,
+e.g. "This project is currently empty." The task stays hidden until a reload or a view switch; the API
+has it.
+
+- How it was observed: in the suite, as a 1.7 % flake of `create-task.spec.ts` (5 of 300 runs on 6
+  workers, Phase 7.2): in every failing trace the first task request had started before Enter and its
+  answer arrived within 13 ms of the create's 201.
+- How it was forced: the first task request was sent to the backend at once (`route.fetch()`, so its
+  answer is the real one for the empty project), the task was added, and that answer was delivered
+  unchanged only after the 201 (`mocks.holdResponse`). 20 of 20 runs: task stored, not listed.
+- A request held **before** it reaches the backend and released after the create (`mocks.hold`) does
+  not show the problem: its real answer already contains the task.
+
+**User impact:** on a slow connection, a user who types a task right after opening a project sees it
+vanish, may add it again and end up with duplicates.
+**Severity:** Medium. Nothing is lost on the server, but the UI contradicts it with no error.
+
+The suite avoids the window: `ProjectTasksPage.goto` waits for the List's first task response and for
+the list (empty state or a row) to render before returning (Phase 7.3).
+
+**Reproduce:** `node scripts/repro/f-033.ts` (needs a browser). It holds the first task list's real
+answer, adds a task, delivers the answer after the 201, then prints whether the task is shown, the
+stored titles, and whether a reload shows it.

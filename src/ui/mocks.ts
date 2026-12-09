@@ -12,9 +12,9 @@
  *
  * Error bodies are the real shapes (CLAUDE.md "API", docs/findings.md F-001, F-009, F-010).
  */
-import type { BrowserContext, Page, Request, Route } from '@playwright/test';
+import type { APIResponse, BrowserContext, Page, Request, Route } from '@playwright/test';
 import type { Problem } from '../api/contracts.ts';
-import { TASK_BULK_CREATE, TASK_PATCH } from './api-wait.ts';
+import { TASK_BULK_CREATE, TASK_PATCH, VIEW_TASKS } from './api-wait.ts';
 
 export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -26,8 +26,8 @@ export interface ApiRoute {
   readonly name?: string;
 }
 
-/** `GET /api/v2/projects/{id}/views/{view}/tasks`: the tasks of a project view (List, Table, …). */
-export const VIEW_TASKS = /^\/api\/v2\/projects\/\d+\/views\/\d+\/tasks$/;
+/** Re-exported for the mocked tests; defined next to the other API paths in api-wait.ts. */
+export { VIEW_TASKS };
 /** `POST /api/v2/user/token/refresh`: called on every load and after a 401 (checked 2026-12-07). */
 export const TOKEN_REFRESH = /^\/api\/v2\/user\/token\/refresh$/;
 
@@ -134,6 +134,14 @@ export interface Mocks {
    */
   hold(route: ApiRoute): Promise<HeldRoute>;
   /**
+   * Sends matching requests to the real backend at once, then holds the backend's **response** until
+   * `release()`, which passes it to the page unchanged (`abort()` fails it instead). Unlike `hold()`,
+   * the backend answers from its state at arrival, so a released response can be stale: use it to
+   * deliver an old answer after a newer change. `arrived()` resolves once the first response is in
+   * hand. Requests after `release()` go through unheld.
+   */
+  holdResponse(route: ApiRoute): Promise<HeldRoute>;
+  /**
    * Holds every matching request for `ms`, then sends it to the real backend unchanged. Only for the
    * perf sanity test that proves a measurement reacts to a slow API (the timer lives in the route
    * handler, never in a test).
@@ -219,6 +227,39 @@ export function createMocks(page: Page): Mocks {
         arrived: () => firstArrival,
         release: () => settle((intercepted) => intercepted.fallback()),
         abort: (code) => settle((intercepted) => intercepted.abort(code)),
+      };
+    },
+
+    async holdResponse(route) {
+      const held: { intercepted: Route; response: APIResponse }[] = [];
+      let open = false;
+      let signalArrived: (request: Request) => void = () => undefined;
+      const firstArrival = new Promise<Request>((resolve) => {
+        signalArrived = resolve;
+      });
+      const mocked = await install(route, async (intercepted) => {
+        if (open) {
+          await intercepted.fallback();
+          return;
+        }
+        const response = await intercepted.fetch();
+        held.push({ intercepted, response });
+        signalArrived(intercepted.request());
+      });
+      const settle = async (
+        each: (entry: { intercepted: Route; response: APIResponse }) => Promise<void>,
+      ): Promise<void> => {
+        open = true;
+        await Promise.all(held.splice(0).map(each));
+      };
+      disposers.push(() =>
+        settle(({ intercepted }) => intercepted.abort('aborted').catch(() => undefined)),
+      );
+      return {
+        ...mocked,
+        arrived: () => firstArrival,
+        release: () => settle(({ intercepted, response }) => intercepted.fulfill({ response })),
+        abort: (code) => settle(({ intercepted }) => intercepted.abort(code)),
       };
     },
 

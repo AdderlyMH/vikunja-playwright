@@ -1,7 +1,8 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator, type Page, type Request } from '@playwright/test';
 import {
   TASK_BULK_CREATE,
   TASK_PATCH,
+  VIEW_TASKS,
   untilAnswered,
   untilSaved,
   type SaveOptions,
@@ -78,8 +79,37 @@ export class ProjectTasksPage {
     this.kanban = new KanbanBoard(page, this.main);
   }
 
-  async goto(projectId: number): Promise<void> {
-    await this.page.goto(`/projects/${String(projectId)}`);
+  /**
+   * Opens the project's List view and resolves once its first task list has been rendered: the
+   * view's `GET .../views/{view}/tasks` has answered 2xx and the empty state or a task's done
+   * checkbox shows. The wait is registered before navigating, so a fast answer cannot be missed.
+   *
+   * Why: "Add a task…" accepts input before that first answer arrives, and a task added in that
+   * window is never shown; the older answer wins (docs/findings.md F-033). create-task.spec.ts
+   * failed 5 of 300 runs that way (Phase 7.2).
+   *
+   * A non-2xx or network-failed answer resolves at once, without the render wait, so failure tests
+   * assert the failure UI themselves. `{ waitForList: false }` only navigates: for tests that hold
+   * the task request on purpose or never reach the List (a redirect to /login).
+   */
+  async goto(projectId: number, options: { waitForList?: boolean } = {}): Promise<void> {
+    const url = `/projects/${String(projectId)}`;
+    if (options.waitForList === false) {
+      await this.page.goto(url);
+      return;
+    }
+    const matches = (request: Request): boolean =>
+      request.method() === 'GET' && VIEW_TASKS.test(new URL(request.url()).pathname);
+    const responded = this.page.waitForResponse((response) => matches(response.request()));
+    const failed = this.page.waitForEvent('requestfailed', { predicate: matches }).then(() => null);
+    // The losing wait stays registered until its timeout; keep its rejection from going unhandled.
+    responded.catch(() => undefined);
+    failed.catch(() => undefined);
+    await this.page.goto(url);
+    const answer = await Promise.race([responded, failed]);
+    if (answer?.ok() !== true) return;
+    // Readiness gate on the page's own state (not an assertion of a test outcome).
+    await expect(this.emptyState.or(this.doneCheckboxes.first())).toBeVisible();
   }
 
   viewLink(name: ProjectViewName): Locator {

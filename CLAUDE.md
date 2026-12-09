@@ -222,23 +222,30 @@ result for the actions without a wait.
 `untilSaved()` is built on the same wait and also throws at once when its request fails at the
 network level.
 
-| Action                                       | Request                                   | 2xx waited?              | Applied gate                                    |
-| -------------------------------------------- | ----------------------------------------- | ------------------------ | ----------------------------------------------- |
-| `ProjectTasksPage.addTask`                   | `POST /api/v2/projects/{id}/tasks/bulk`   | yes (`TASK_BULK_CREATE`) | none                                            |
-| `ProjectTasksPage.submitNewTask` (empty)     | none (an empty submit sends nothing)      | no                       | none                                            |
-| `ProjectTasksPage.toggleDone`                | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
-| `ProjectTasksPage.filter`                    | `GET` of the view's tasks (saves nothing) | no, assert on the result | none (checks the typed query before submitting) |
-| `TaskDetail.complete`                        | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
-| `TaskDetail.rename`                          | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | `document.title` = `<title> \| Vikunja`         |
-| `TaskDetail.setDescription`                  | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | "Saved!" added in the Description section       |
-| `TaskDetail.choosePriority`                  | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | success toast added                             |
-| `TaskDetail.chooseDueDate`                   | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none: after a priority save no new toast shows  |
-| `KanbanBoard.moveCard`                       | `PUT .../buckets/{id}/tasks`              | yes (`BUCKET_TASKS_PUT`) | none                                            |
-| `ShareDialog.shareWithUser`, `setPermission` | the share request (not matched)           | no, assert on the row    | none                                            |
-| `LoginPage.login`                            | the login request (not matched)           | no, assert on the result | none                                            |
+| Action                                        | Request                                   | 2xx waited?              | Applied gate                                    |
+| --------------------------------------------- | ----------------------------------------- | ------------------------ | ----------------------------------------------- |
+| `ProjectTasksPage.goto` (navigation, no save) | first `GET .../views/{view}/tasks`        | yes (`VIEW_TASKS`)       | empty state or a done checkbox shown (F-033)    |
+| `ProjectTasksPage.addTask`                    | `POST /api/v2/projects/{id}/tasks/bulk`   | yes (`TASK_BULK_CREATE`) | none                                            |
+| `ProjectTasksPage.submitNewTask` (empty)      | none (an empty submit sends nothing)      | no                       | none                                            |
+| `ProjectTasksPage.toggleDone`                 | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
+| `ProjectTasksPage.filter`                     | `GET` of the view's tasks (saves nothing) | no, assert on the result | none (checks the typed query before submitting) |
+| `TaskDetail.complete`                         | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none                                            |
+| `TaskDetail.rename`                           | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | `document.title` = `<title> \| Vikunja`         |
+| `TaskDetail.setDescription`                   | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | "Saved!" added in the Description section       |
+| `TaskDetail.choosePriority`                   | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | success toast added                             |
+| `TaskDetail.chooseDueDate`                    | `PATCH /api/v2/tasks/{id}`                | yes (`TASK_PATCH`)       | none: after a priority save no new toast shows  |
+| `KanbanBoard.moveCard`                        | `PUT .../buckets/{id}/tasks`              | yes (`BUCKET_TASKS_PUT`) | none                                            |
+| `ShareDialog.shareWithUser`, `setPermission`  | the share request (not matched)           | no, assert on the row    | none                                            |
+| `LoginPage.login`                             | the login request (not matched)           | no, assert on the result | none                                            |
 
 A test with a save after `chooseDueDate`, `complete`, `toggleDone` or `moveCard` must not rely on
 the first edit surviving: check every field through `ownerApi` after a reload, in one assertion.
+
+`ProjectTasksPage.goto` resolves only once the List's first task list is rendered: a task added
+before that answer arrives is never shown (F-033; `create-task.spec.ts` failed 5 of 300 runs that
+way, 0 of 300 after the wait, 2026-12-09). A non-2xx or failed answer returns at once (failure tests
+assert the failure UI). Pass `{ waitForList: false }` only when the test holds that request on
+purpose or the page never reaches the List (a redirect to `/login`).
 
 ## Selectors
 
@@ -289,8 +296,10 @@ the 2.8.0 UI, 2026-12-03):
 - Tests import from `src/fixtures/index.ts`, `src/ui` and `src/data` (builders, `uniqueName`) only.
 - Helpers come from the `mocks` fixture: `failWith(route, response)`, `answerWith(route,
 response)` (forced successes), `abortWith(route, code)`, `hold(route)` (`arrived()`,
-  `release()`, `abort()`, instead of sleeps; it holds the request before it reaches the server),
-  `delay(route, ms)` (only for the perf sanity test: the timer lives in the route handler),
+  `release()`, `abort()`, instead of sleeps; it holds the request before it reaches the server,
+  so the released request gets a fresh answer), `holdResponse(route)` (same interface; the request
+  reaches the server at once and its real answer is held until `release()`, so it can be delivered
+  stale, after a newer change: the F-033 repro), `delay(route, ms)` (only for the perf sanity test: the timer lives in the route handler),
   `emptyList()`, `goOffline()` (returns the go-online function), `sequence()` (every handled
   request in order, by route name, to pin an order when a total is timing-dependent). Routes:
   `API_ROUTES` (`taskPatch`, `taskBulkCreate`, `viewTasks`, `tokenRefresh`). Bodies:
@@ -615,7 +624,7 @@ The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
    logs (`docker compose logs --no-color --tail=200`). Always (`if: always()`, also on failure):
    uploads `blob-report/` (one `report-…-<n>.zip`) as artifact `blob-report-<n>`, kept 1 day.
    There is no `setup` project: each shard's workers register their own UI users on their own
-   stack, so the merged report lists exactly the 89 tests, each once.
+   stack, so the merged report lists exactly the 90 tests, each once.
 3. **`report`** (10 min, `needs: [test]`, `if: always()`): `npm ci` (the exact Playwright version),
    downloads every `blob-report-*` into `all-blob-reports/`, runs
    `npx playwright merge-reports --reporter=html,json,github all-blob-reports` (JSON to
@@ -687,8 +696,8 @@ run is a manual dispatch (Actions → Nightly (strict) → Run workflow) after t
 - Command per shard: `npm test -- --shard=<n>/2 --reporter=blob,list --retries=0 --repeat-each=3
 --shuffle=<seed> --trace=retain-on-failure`. No retries (overrides the config's 2 on CI), so a
   test that fails once fails the run; there is no "flaky" state left for `failOnFlakyTests`. Every
-  test runs 3 times (no `setup` project), so 267 runs in all: 134 in shard 1/2 and 133 in shard
-  2/2 (2026-12-09). Global setup still resets once per shard.
+  test runs 3 times (no `setup` project), so 270 runs in all (90 tests; with 89 it was 267: 134 in
+  shard 1/2 and 133 in shard 2/2, 2026-12-09). Global setup still resets once per shard.
 - Traces: the config records them `on-first-retry`, which never happens with `--retries=0`, so the
   command adds `--trace=retain-on-failure`: every test is traced, and the trace is kept for
   **failed attempts only** (in the blob and the merged report); passing tests leave none.
