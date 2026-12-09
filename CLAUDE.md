@@ -3,33 +3,33 @@
 Playwright + TypeScript end-to-end suite for [Vikunja](https://vikunja.io), run against a pinned local
 container. Developed on Windows 11 (WebStorm, Docker Desktop). CI runs on Linux. The API suite lives in
 `tests/api/` (Playwright project `api`, no browser). The UI suite lives in `tests/ui/` plus the
-planner seed `tests/seed.spec.ts` (page objects in `src/ui/`, projects `setup` and `chromium`); UI
+planner seed `tests/seed.spec.ts` (page objects in `src/ui/`, projects `chromium` and `mocked`); UI
 plans live in `specs/`. CI runs both suites.
 Spec-vs-reality differences are recorded in `docs/findings.md`.
 
 ## Commands
 
-| Command               | What it does                                                                                                                             |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm ci`              | Install. `prepare` sets `core.hooksPath=.githooks`.                                                                                      |
-| `npm run stack:up`    | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops).                                                 |
-| `npm run stack:down`  | Stop the stack (data kept).                                                                                                              |
-| `npm run reset`       | Wipe all data via `DELETE /api/v2/test/all`.                                                                                             |
-| `npm run reset:hard`  | `docker compose down -v`, then `stack:up`. Also wipes the database and uploaded files.                                                   |
-| `npm run spec:fetch`  | Save the container's own spec to `openapi/vikunja-<version>.json`.                                                                       |
-| `npm run spec:types`  | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).                                                      |
-| `npm run lint`        | ESLint, zero warnings allowed.                                                                                                           |
-| `npm run typecheck`   | `tsc` (strict, no emit), then `tsc -p perf/k6` (the k6 scripts, k6 types only).                                                          |
-| `npm run format`      | Prettier write.                                                                                                                          |
-| `npm test`            | `playwright test` on projects `api`, `setup`, `chromium`, `mocked` (never `visual`). Needs the stack up (global setup). Writes `.auth/`. |
-| `npm run test:perf`   | `playwright test --project=perf`: API and browser budgets, serial, real backend (see "Performance tests"). Not part of `npm test`.       |
-| `npm run perf:k6:*`   | `smoke`, `load`, `mix`: k6 in the pinned image against the local stack (`scripts/k6-docker.mjs`). Local only; `npm run reset` after.     |
-| `npm run test:visual` | The visual tests in the pinned Playwright image (`scripts/visual-docker.mjs`, see "Visual tests"). Extra args after `--` are forwarded.  |
-| `test:visual:update`  | `npm run test:visual:update`: regenerate the baselines in the container. The user's call: the integrity hook blocks it for Claude.       |
-| `npm run test:api`    | `playwright test --project=api`: the API suite only.                                                                                     |
-| `npm run test:real`   | `playwright test --project=api --project=chromium`: everything against the real backend (`setup` runs as a dependency).                  |
-| `npm run test:mocked` | `playwright test --project=mocked`: the mocked UI tests only (`tests/ui/mocked/`, see "Mocked tests").                                   |
-| `npm run check:tests` | Scan `tests/` for `.only(` and for `test.skip/fixme/fail(` without a marker (see Hooks).                                                 |
+| Command               | What it does                                                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm ci`              | Install. `prepare` sets `core.hooksPath=.githooks`.                                                                                     |
+| `npm run stack:up`    | `docker compose up -d`, then wait for Vikunja (fails fast if the container crash-loops).                                                |
+| `npm run stack:down`  | Stop the stack (data kept).                                                                                                             |
+| `npm run reset`       | Wipe all data via `DELETE /api/v2/test/all`.                                                                                            |
+| `npm run reset:hard`  | `docker compose down -v`, then `stack:up`. Also wipes the database and uploaded files.                                                  |
+| `npm run spec:fetch`  | Save the container's own spec to `openapi/vikunja-<version>.json`.                                                                      |
+| `npm run spec:types`  | Generate `src/api/generated/schema.d.ts` from the pinned spec (openapi-typescript).                                                     |
+| `npm run lint`        | ESLint, zero warnings allowed.                                                                                                          |
+| `npm run typecheck`   | `tsc` (strict, no emit), then `tsc -p perf/k6` (the k6 scripts, k6 types only).                                                         |
+| `npm run format`      | Prettier write.                                                                                                                         |
+| `npm test`            | `playwright test` on projects `api`, `chromium`, `mocked` (never `visual`). Needs the stack up (global setup). Writes no auth files.    |
+| `npm run test:perf`   | `playwright test --project=perf`: API and browser budgets, serial, real backend (see "Performance tests"). Not part of `npm test`.      |
+| `npm run perf:k6:*`   | `smoke`, `load`, `mix`: k6 in the pinned image against the local stack (`scripts/k6-docker.mjs`). Local only; `npm run reset` after.    |
+| `npm run test:visual` | The visual tests in the pinned Playwright image (`scripts/visual-docker.mjs`, see "Visual tests"). Extra args after `--` are forwarded. |
+| `test:visual:update`  | `npm run test:visual:update`: regenerate the baselines in the container. The user's call: the integrity hook blocks it for Claude.      |
+| `npm run test:api`    | `playwright test --project=api`: the API suite only.                                                                                    |
+| `npm run test:real`   | `playwright test --project=api --project=chromium`: everything against the real backend, no mocks.                                      |
+| `npm run test:mocked` | `playwright test --project=mocked`: the mocked UI tests only (`tests/ui/mocked/`, see "Mocked tests").                                  |
+| `npm run check:tests` | Scan `tests/` for `.only(` and for `test.skip/fixme/fail(` without a marker (see Hooks).                                                |
 
 First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SERVICE_SECRET`,
 `VIKUNJA_TESTING_TOKEN`, `VIKUNJA_DB_PASSWORD`) with
@@ -55,10 +55,11 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
 - `VIKUNJA_RATELIMIT_NOAUTHLIMIT` is raised to 1000, because the unauthenticated limit (10 per 60 s per
   IP) applies even with `RATELIMIT_ENABLED=false` (Known unknowns #6).
 - `POST /user/token/refresh` has its **own** limit, 60 per window per IP (`X-Ratelimit-Limit: 60`,
-  2026-12-07; config key `ratelimit.tokenrefreshlimit` in the binary, not raised). Every page load
-  refreshes once or twice, so a parallel UI run gets 429s on refresh. Harmless while the JWT is
-  valid (a failed refresh does not log out), but a test that needs a successful refresh must mock it
-  (`session-expiry.spec.ts`) or the limit must be raised.
+  2026-12-07; config key `ratelimit.tokenrefreshlimit`, env `VIKUNJA_RATELIMIT_TOKENREFRESHLIMIT`;
+  it applies with `RATELIMIT_ENABLED=false` too, and 401 answers count, checked 2026-12-08).
+  `docker-compose.yml` raises it to 1000: every UI context logs in fresh and refreshes for real on
+  each page load, so a parallel UI run needs more than 60 per minute, and `fresh-login.spec.ts`
+  needs a real refresh to succeed. The mocked session tests still mock the refresh (forced answers).
 - `VIKUNJA_SERVICE_SECRET` is fixed in `.env` so JWTs survive restarts. Changing `.env` requires
   `docker compose up -d --force-recreate`.
 
@@ -140,22 +141,26 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
     logged in; if it fails (e.g. a reused cookie), the app goes to `/login` (checked 2026-12-07 with
     a forced-expired JWT and a valid or a stale refresh cookie).
   - Other localStorage keys (`API_URL`, `serverClockOffset`, menu state) are UI preferences.
-- Projects: `setup` runs `tests/setup/auth.setup.ts` once per run, serially, after global setup
-  (also under `npm test -- --repeat-each=N`, as in the nightly run: Playwright repeats only
-  top-level projects, and `setup` is a dependency of `chromium` and `mocked`, so it runs once;
-  265 tests = 88 × 3 + 1). Running `--project=setup --repeat-each=N` (setup as a top-level project)
-  is **unsupported**: the repeats run concurrently and write the same `.auth/` files (observed
-  2026-12-08; the files still matched `users.json` in 5 of 5 runs, but only by timing). It
-  registers an owner and a member through the API (random passwords from `buildUserCredentials()`),
-  logs in with `long_token: true` in a fresh request context, puts the JWT and the refresh cookies
-  into a browser context, loads `/` until the user menu shows, and saves `.auth/owner.json`,
-  `.auth/member.json` and `.auth/users.json` (ids, usernames, passwords). `.auth/` is gitignored; the
-  users are throwaway and wiped by the next run's reset. `chromium` depends on `setup` and uses
-  `.auth/owner.json`. Browser projects pin `locale: 'en-US'` and `timezoneId: 'UTC'`: the date picker
-  names days in the locale and stores a picked day as noon local time.
-- Fixtures (UI): `ownerApi`/`memberApi` (worker-scoped, a fresh API login with the stored password,
-  so they do not depend on the 600 s JWT in the storage state), `uiUsers`, and `memberPage` (a page
-  in its own context with `.auth/member.json`). A login test starts logged out with
+- Logins (since 2026-12-09; no `setup` project, nothing on disk): each worker registers its own UI
+  owner and member through the API on first use (`uiAccounts` in `src/fixtures/index.ts`; random
+  passwords from `buildUserCredentials()`, kept in memory only), after global setup's reset. **Every
+  browser context logged in as one of them gets its own fresh API login** (`long_token: true`, a
+  new JWT and its own refresh cookie, put in with `buildStorageState`), so no single-use refresh
+  cookie is ever shared (Known unknowns #12, closed). Projects `chromium` and `mocked` set
+  `uiAuth: 'owner'` (a fixture option): the built-in context, so `page`, of every test gets a fresh
+  owner login, unless the test sets `storageState` with `test.use` (logged out). Other projects
+  keep `uiAuth: 'none'` and never register UI users. Cost: one login (p50 about 110 ms) per context.
+  Browser projects pin `locale: 'en-US'` and `timezoneId: 'UTC'`: the date picker names days in the
+  locale and stores a picked day as noon local time.
+- **For the Phase 8 decision records:** UI passwords are no longer written to disk (`.auth/users.json`
+  is gone with the `setup` project); they live in the worker's memory for its lifetime. `.auth/`
+  stays in `.gitignore` and in every CI upload exclusion as a backstop.
+- Fixtures (UI): `ownerApi`/`memberApi` (test-scoped, a fresh API login per test: an API JWT also
+  lives only `service.jwtttlshort`, 600 s, and a worker-scoped client failed with 401 once its worker
+  outlived it, seen with a 30 s JWT), `uiUsers` (this worker's owner and member), `memberPage` (a
+  page in its own context with a fresh member login), and `freshStorageState(role, { jwt? })` (a
+  fresh login as a storage state, for a context the test opens with `extraContext`; `jwt:
+'expired'` puts `expiredJwt` next to the valid refresh cookie). A login test starts logged out with
   `test.use({ storageState: { cookies: [], origins: [] } })` and registers its own user through
   `register` (it targets the API base URL, so it works in `chromium`; checked 2026-12-06). Seed
   through `ownerApi`, never through the UI unless the UI is what is tested; share a project with
@@ -273,7 +278,7 @@ the 2.8.0 UI, 2026-12-03):
 
 ## Mocked tests (`tests/ui/mocked/`, `src/ui/mocks.ts`)
 
-- Project `mocked` (`ui/mocked/**/*.spec.ts`, depends on `setup`, owner storage state); `chromium`
+- Project `mocked` (`ui/mocked/**/*.spec.ts`, `uiAuth: 'owner'`, a fresh owner login per test); `chromium`
   ignores that folder. Tag the `describe` `{ tag: ['@ui', '@mocked'] }`. The frontend and the seed
   data are real (seed through `ownerApi`); only API responses are altered with `page.route`.
 - Service workers are blocked in every browser project (`serviceWorkers: 'block'` in
@@ -298,11 +303,11 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
   a single instant check. Retry counts settle about 1 s after the failure.
 - The app refreshes the token once or twice on load (timing-dependent), so never pin a total refresh
   count; pin the refreshes after each 401 (`sequence()`) and allow 1 or 2 for the load.
-- Other contexts: `extraContext(storageState?)` (project settings, owner state by default, closed in
-  teardown). `isolatedSession({ jwt })`: a fresh user in its own context with its own refresh
+- Other contexts: `extraContext(storageState?)` (project settings, a fresh owner login by default,
+  closed in teardown). `isolatedSession({ jwt })`: a fresh user in its own context with its own refresh
   cookie and its own `mocks`; `jwt: 'expired'` puts `expiredJwt(userId)` (`src/ui/auth-state.ts`:
   an unsigned token with a past `exp`, which the frontend only decodes) into localStorage. Session
-  tests use it so the shared owner refresh cookie is never consumed.
+  tests use it so their mocked refresh answers concern a user of their own.
 - Always assert `mock.calls()`, and pass `{ expect }` to the page-object action, so a mock that
   never matched fails the test. `remove()` unroutes exactly that mock; the fixture's teardown
   removes every route, aborts held requests and goes back online, so nothing is left routed.
@@ -345,8 +350,8 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
 - Exclusions: none. No rule is disabled and no element excluded; the probe found no axe false
   positive. Only a proven false positive may be excluded, with the narrowest selector, the reason in
   a comment in `src/a11y/index.ts` **and** here. Never `disableRules`.
-- Scans of logged-in states run as a fresh user (`isolatedSession`): the shared owner collects every
-  project of the run, and the sidebar is part of each whole-page scan. Seeds are fixed, because layout
+- Scans of logged-in states run as a fresh user (`isolatedSession`): the worker's owner collects every
+  project of that worker's tests, and the sidebar is part of each whole-page scan. Seeds are fixed, because layout
   changes the result: with a 4th task the List page scrolls, and axe reports the sidebar contrast
   (F-021) as "needs review" instead of a violation (the Table and Kanban views always scroll).
 - Scanned states (all identical in 3 of 3 probe runs on rule ids, impacts and node counts,
@@ -509,8 +514,8 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
   `no-unsafe-class-instance-assignment` (`@types/k6` declares scenarios as classes, k6 takes object
   literals).
 - **Data hygiene:** a load run creates about 1 400 tasks (plus users and projects). The k6 scripts do
-  not reset in `teardown()`: `DELETE /api/v2/test/all` wipes everything (other runs' data, the UI
-  users behind `.auth/`), and it would put the testing token, a secret, into the load tool. Wipe
+  not reset in `teardown()`: `DELETE /api/v2/test/all` wipes everything (other runs' data, the
+  workers' UI users), and it would put the testing token, a secret, into the load tool. Wipe
   afterwards with `npm run reset`; the next Playwright run's global setup resets anyway.
 - **Not covered:** other browsers, real networks, throttling (CPU or network), HTTP/2 or a CDN,
   Postgres tuning, long soak runs, DB-side profiling, memory leaks in the frontend. Observation, not a
@@ -604,14 +609,13 @@ The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
    `@playwright/test` version; `npx playwright install --with-deps chromium` on every run, the
    browser download skipped on a cache hit). It runs
    `npm test -- --shard=<n>/<N> --reporter=blob,list`: the same projects as `npm test` (`api`,
-   `setup`, `chromium`, `mocked`), and the command-line reporters replace the config's for that run
+   `chromium`, `mocked`), and the command-line reporters replace the config's for that run
    only, so `playwright.config.ts` is not forked and local `npm test` keeps `list`. `blob` writes
    the shard's report for `report`; `list` prints each test in the shard's job log. On failure: the stack
    logs (`docker compose logs --no-color --tail=200`). Always (`if: always()`, also on failure):
    uploads `blob-report/` (one `report-…-<n>.zip`) as artifact `blob-report-<n>`, kept 1 day.
-   **`setup` runs in every shard** (Playwright runs a dependency in each shard that needs it, and
-   each shard needs its own `.auth/` for its own stack): the merged report lists 90 entries, the 89
-   tests plus `setup` once more.
+   There is no `setup` project: each shard's workers register their own UI users on their own
+   stack, so the merged report lists exactly the 89 tests, each once.
 3. **`report`** (10 min, `needs: [test]`, `if: always()`): `npm ci` (the exact Playwright version),
    downloads every `blob-report-*` into `all-blob-reports/`, runs
    `npx playwright merge-reports --reporter=html,json,github all-blob-reports` (JSON to
@@ -625,17 +629,16 @@ The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
    `lint` or shard fails it; `if: always()` keeps it from being skipped (a skipped required check
    would count as passed).
 
-**Report on GitHub Pages:** <!-- TODO: Pages URL, e.g. https://<owner>.github.io/<repo>/ -->
-(link added once Pages is enabled). Job `pages` (`needs: [report]`) runs only on a push to `main`
+**Report on GitHub Pages:** <https://adderlymh.github.io/vikunja-playwright/>. Job `pages` (`needs: [report]`) runs only on a push to `main`
 when `report` succeeded (it succeeds whenever the merge does, so a main run with failed tests still
 publishes), never on pull requests: their reports stay artifacts. It downloads this run's
 `playwright-report-<run_id>-<attempt>`, fails if it contains a `.auth` directory or any `*.har`
 file, and publishes `playwright-report/` with `actions/upload-pages-artifact` and
 `actions/deploy-pages` (environment `github-pages`, concurrency group `pages`, never cancelled).
 What is published: the **latest main run's merged HTML report**, overwritten on each push to
-`main`. **To enable it** (the repo owner): Settings → Pages → Source: **GitHub Actions**. Until then
-the job fails at the deploy step. If the repository is private, check who can see Pages on your plan
-before enabling it: the report contains source snippets and traces.
+`main`. Enabled by the repo owner (Settings → Pages → Source: **GitHub Actions**); the first deploy
+succeeded. If the repository ever becomes private, check who can see Pages on your plan: the report
+contains source snippets and traces.
 
 **What the published report contains (audit, 2026-12-08):** a local run with `--trace=on`, html +
 blob reporters (3 API files, 3 UI files plus a deliberately failing one, 3 mocked files; 87 zips
@@ -664,9 +667,9 @@ pinned Playwright container, as `visual` does, which removes apt from the job. T
 no duration: the merged `stats.duration` spans from the first shard's start to the last shard's end,
 so that run reported 780 s for 59 s of tests.
 
-**Secrets in artifacts:** `.auth/` (the UI users' session cookies, JWTs and passwords) is **never**
-uploaded: it sits at the repo root, outside every uploaded path, and every upload lists
-`!**/.auth/**` as a backstop. HAR files stay in `.cache/har/` and are never attached. Traces (inside
+**Secrets in artifacts:** nothing writes `.auth/` any more (UI logins and passwords live in memory,
+since 2026-12-09); every upload still lists `!**/.auth/**` and the `pages` job still refuses a
+`.auth` directory, as backstops. HAR files stay in `.cache/har/` and are never attached. Traces (inside
 the blobs and the merged HTML report) can record request headers (bearer JWTs) and login bodies of
 the throwaway users; that is accepted because the stack and users exist only for that run.
 
@@ -684,9 +687,8 @@ run is a manual dispatch (Actions → Nightly (strict) → Run workflow) after t
 - Command per shard: `npm test -- --shard=<n>/2 --reporter=blob,list --retries=0 --repeat-each=3
 --shuffle=<seed> --trace=retain-on-failure`. No retries (overrides the config's 2 on CI), so a
   test that fails once fails the run; there is no "flaky" state left for `failOnFlakyTests`. Every
-  test runs 3 times except `setup`, a dependency that Playwright does not repeat (once per shard,
-  see the UI test layer); so a shard has 133 tests (88 × 3 / 2 + 1). Global setup still resets
-  once per shard.
+  test runs 3 times (no `setup` project), so 267 runs in all: 134 in shard 1/2 and 133 in shard
+  2/2 (2026-12-09). Global setup still resets once per shard.
 - Traces: the config records them `on-first-retry`, which never happens with `--retries=0`, so the
   command adds `--trace=retain-on-failure`: every test is traced, and the trace is kept for
   **failed attempts only** (in the blob and the merged report); passing tests leave none.
@@ -705,15 +707,18 @@ run is a manual dispatch (Actions → Nightly (strict) → Run workflow) after t
   secrets (the same `scripts/ci-make-env.mjs` throwaway values).
 - **Notifications:** none beyond GitHub's own e-mail for a failed scheduled run (sent to the user
   who last changed the cron schedule).
-- The UI storage state's JWT lasts 600 s (Known unknowns #12); a strict run stays far below that today: locally
-  shard 1/2 took 46 s and shard 2/2 174 s (133 tests each, all passed, 2026-12-08).
+- Run length no longer matters for logins: every context and every `ownerApi`/`memberApi` logs
+  in fresh, so a JWT (600 s) never has to outlive one test (Known unknowns #12, closed). Locally
+  (2026-12-09, seed 20261209): shard 1/2 43 s (134 passed), shard 2/2 151 s (133 passed). One limit
+  remains: the API project's worker-scoped `userA`/`userB` clients log in once per worker, so an
+  API worker that lives longer than 600 s would get 401s (today the API shard takes about 45 s).
 
 Job `visual` (separate, not a required check, 15-minute timeout): `npm ci`, secrets, stack up and
 wait as in `test` (its own stack and data reset), then `npm run test:visual` (the same
 `scripts/visual-docker.mjs` as locally, in the pinned Playwright image; no browser on the runner).
 On failure only: stack logs, and an upload of `playwright-report/visual/` and `test-results/visual/`
-(HTML report, expected/actual/diff PNGs) as artifact `visual-<run_id>-<attempt>`, kept 7 days. It
-writes no `.auth/` (no `setup` project); `!**/.auth/**` is listed as a backstop. The `test` job
+(HTML report, expected/actual/diff PNGs) as artifact `visual-<run_id>-<attempt>`, kept 7 days. Nothing
+writes `.auth/`; `!**/.auth/**` is listed as a backstop. The `test` job
 never runs the visual project (`npm test` lists its projects).
 
 Job `perf` (separate, not a required check, 20-minute timeout): `npm ci`, the same Chromium cache
@@ -721,8 +726,7 @@ and install as `test`, secrets, stack up and wait, then
 `npm run test:perf -- --reporter=github,html,json` with `PLAYWRIGHT_JSON_OUTPUT_NAME=
 test-results/perf-results.json` (every test's samples, summaries and budgets in one file). Always
 (unless cancelled, so also on success) uploads `playwright-report/` and `test-results/` as artifact
-`perf-<run_id>-<attempt>`, kept 7 days, with `!**/.auth/**` as a backstop (no `setup` project, so
-no `.auth/`). The perf project has no retries, also on CI. k6 is not in CI.
+`perf-<run_id>-<attempt>`, kept 7 days, with `!**/.auth/**` as a backstop. The perf project has no retries, also on CI. k6 is not in CI.
 
 On CI (`CI=true`), the config uses the `github` and `html` reporters (the `test` shards replace them
 with `--reporter=blob,list`; `report` produces html, json and github from the blobs), 2 workers per shard
@@ -749,6 +753,6 @@ Resolved items keep their numbers, so references elsewhere (for example "Known u
 9. **Resolved:** the 2.8.0 image (uid 1000) crash-loops on fresh root-owned named volumes, so the test container runs as `user: '0:0'`. Since the move to PostgreSQL this applies only to `vikunja-files`. Recheck when the image tag changes.
 10. **Resolved (2026-12-03):** `DELETE /api/v2/test/all` with the raw testing token in `Authorization` returned 200 on the 2.8.0 container (`npm run reset`). `PUT /api/v2/test/{table}` is documented but not yet called.
 11. **Resolved (2026-12-03):** the image has no `sh`, so there is no `curl`, `wget` or shell-based healthcheck. `scripts/wait-for-vikunja.ts` (HTTP wait plus the container crash-loop check) stays the readiness check.
-12. **Open (mechanism confirmed 2026-12-07):** UI tests that start more than 600 s after the `setup` project will land on `/login`. All tests share `.auth/owner.json`; the first page load in any browser context rotates the single-use refresh cookie, so every context after the first gets a 401 on refresh (seen in every probe run). That is harmless while the 600 s JWT is valid. `session-expiry.spec.ts` proves the rest with an expired JWT: a successful refresh keeps the user logged in, a rejected one (401, code 16002) ends on `/login`. Its refresh is mocked, because the refresh route's own rate limit (60 per IP) makes a real one unreliable in a parallel run. Still to do (Phase 6), before the suite runs longer than 600 s (sharding, a bigger suite): a fresh storage state per worker (API login with `long_token`, as in `tests/setup/auth.setup.ts` and the `isolatedSession` fixture) instead of the shared file, and a raised refresh limit if those workers refresh for real.
+12. **Resolved (2026-12-09):** UI tests no longer land on `/login` after 600 s. Cause (confirmed 2026-12-07, reproduced 2026-12-08): all tests shared one storage state (`.auth/owner.json` from the `setup` project); the first page load rotated its single-use refresh cookie, so every later context sent a spent cookie (401, code 16002) and went to `/login` once its JWT expired. With `VIKUNJA_SERVICE_JWTTTLSHORT=30` (a scratch compose override) 38 of 97 runs failed on 6 workers (`--repeat-each=2`) and 20 of 49 on one worker, every one of them a shared-state test that started more than 30 s after `setup`; raising the refresh limit changed nothing (36 of 97). Fix: no `setup` project and no files; every browser context gets its own fresh API login (`uiAccounts`, `src/fixtures/index.ts`), and `ownerApi`/`memberApi` log in per test (a worker-scoped API client also failed with 401 after 30 s). Same experiment after the fix: 0 of 98 (6 workers) and 0 of 49 (one worker). Proof in the suite: `tests/ui/session/fresh-login.spec.ts` (a second context with an expired JWT and its own cookie refreshes with 200 and stays logged in), with the real refresh limit raised to 1000 in `docker-compose.yml`. Remaining limit: API-project workers (`userA`/`userB`) log in once per worker (see "CI", nightly).
 13. **Open:** whether `mcp__playwright-test__browser_run_code_unsafe` can reach the file system. It is denied in `.claude/settings.json` regardless.
-14. **Resolved (2026-12-04):** yes. `planner_setup_page` with `project: "chromium"` and seed `tests/seed.spec.ts` reported "Running 2 tests using 1 worker", `ok 1 [project=setup] › tests\setup\auth.setup.ts`, then paused at the end of the seed on a fresh project, logged in as the new owner. `.auth/*.json` were rewritten during the call (2026-12-03 23:54 → 2026-12-04 17:30). So the seed always runs against freshly reset data with fresh `.auth/` state.
+14. **Resolved (2026-12-04):** yes. `planner_setup_page` with `project: "chromium"` and seed `tests/seed.spec.ts` reported "Running 2 tests using 1 worker", `ok 1 [project=setup] › tests\setup\auth.setup.ts`, then paused at the end of the seed on a fresh project, logged in as the new owner. `.auth/*.json` were rewritten during the call (2026-12-03 23:54 → 2026-12-04 17:30). So the seed always runs against freshly reset data with fresh `.auth/` state. (Since 2026-12-09 there is no `setup` project and no `.auth/`: the seed logs in fresh through the fixtures.)

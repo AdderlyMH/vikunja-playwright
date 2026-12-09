@@ -101,9 +101,9 @@ jobs:
 
       # --retries=0 overrides the config's 2 retries on CI (failOnFlakyTests then has nothing to act
       # on: any failure fails). The list reporter also prints the seed in its first line ("…, shuffle
-      # seed <n>"). `setup` runs once: --repeat-each applies only to top-level projects, and `setup`
-      # is a dependency of `chromium` and `mocked`. The config traces `on-first-retry`, which never
-      # happens without retries, so --trace=retain-on-failure keeps a trace for each failed attempt.
+      # seed <n>"). There is no setup project: every test runs 3 times. The config traces
+      # `on-first-retry`, which never happens without retries, so --trace=retain-on-failure keeps a
+      # trace for each failed attempt.
       - name: Strict tests, shard ${{ matrix.shard }}/${{ env.SHARD_TOTAL }}, seed ${{ env.SHUFFLE_SEED }}
         run: |
           echo "Shuffle seed: $SHUFFLE_SEED"
@@ -168,7 +168,7 @@ jobs:
           {
             echo "## Nightly (strict)"
             echo
-            echo "Shuffle seed: \`${SHUFFLE_SEED:-none (the seed job failed)}\` (both shards). No retries, every test 3 times (\`setup\` once per shard: it is a dependency, not repeated)."
+            echo "Shuffle seed: \`${SHUFFLE_SEED:-none (the seed job failed)}\` (both shards). No retries, every test 3 times."
             echo
             echo "Reproduce: \`npm test -- --retries=0 --repeat-each=3 --shuffle=${SHUFFLE_SEED:-<seed>} --trace=retain-on-failure\` (add \`--shard=<n>/2\` for one shard). The seed fixes the order tests are handed out, not the timing, so a failure may not recur every time."
             echo
