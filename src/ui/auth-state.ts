@@ -1,5 +1,6 @@
 /**
- * Browser auth state for UI tests, written by the `setup` project (tests/setup/auth.setup.ts).
+ * Browser auth state for UI tests. Nothing is written to disk: the UI users are registered per worker
+ * and every browser context gets its own fresh API login (src/fixtures/index.ts, `uiAccounts`).
  *
  * How the Vikunja 2.8.0 frontend authenticates (inspected 2026-12-03, see CLAUDE.md "UI test layer"):
  * - `localStorage.token`: a JWT that lives 600 s, with or without `long_token`.
@@ -10,44 +11,23 @@
  *   while the JWT is still valid. With an expired JWT it tries the refresh first and goes to /login
  *   only if the refresh fails (checked 2026-12-07).
  *
- * Everything under `.auth/` is gitignored. The users are random and wiped by the next run's reset.
+ * Because the refresh cookie is single-use, a storage state must never be shared between browser
+ * contexts: once the first context has refreshed, every other context holding the same cookie lands
+ * on /login as soon as its JWT expires (Known unknown 12, reproduced 2026-12-08 with a 30 s JWT).
  */
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import type { BrowserContextOptions } from '@playwright/test';
 
 export type UiRole = 'owner' | 'member';
 export const UI_ROLES = ['owner', 'member'] as const satisfies readonly UiRole[];
 
-/** Absolute so the config, the setup project and fixtures agree regardless of the working directory. */
-export const AUTH_DIR = fileURLToPath(new URL('../../.auth/', import.meta.url));
-
-export function storageStatePath(role: UiRole): string {
-  return `${AUTH_DIR}${role}.json`;
-}
-
-export const UI_USERS_PATH = `${AUTH_DIR}users.json`;
-
 export interface UiUser {
   readonly id: number;
   readonly username: string;
-  /** Random per run (randomPassword()). Lets worker fixtures log in fresh instead of reusing a 600 s JWT. */
+  /** Random per worker (buildUserCredentials()), kept in memory only. Used for fresh logins. */
   readonly password: string;
 }
 
 export type UiUsers = Readonly<Record<UiRole, UiUser>>;
-
-export function readUiUsers(): UiUsers {
-  try {
-    return JSON.parse(readFileSync(UI_USERS_PATH, 'utf8')) as UiUsers;
-  } catch (error) {
-    throw new Error(
-      `${UI_USERS_PATH} is missing or unreadable. It is written by the "setup" project, which the ` +
-        '"chromium" project depends on. Run UI tests with --project=chromium (not --no-deps).',
-      { cause: error },
-    );
-  }
-}
 
 /**
  * An unsigned, JWT-shaped token for `userId` whose `exp` lies `secondsAgo` in the past. The frontend

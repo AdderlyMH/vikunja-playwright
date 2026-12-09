@@ -48,6 +48,11 @@ services:
       # default 10 per 60 s per IP (CLAUDE.md Known unknowns #6). Parallel API runs need far more.
       # Test container only.
       VIKUNJA_RATELIMIT_NOAUTHLIMIT: '1000'
+      # POST /user/token/refresh has its own limit (60 per 60 s per IP, also with
+      # RATELIMIT_ENABLED=false; 401s count). Every UI context now logs in fresh and refreshes for
+      # real on each page load, so a parallel UI run exceeds 60 per minute; the expired-JWT test needs
+      # its refresh to succeed. Test container only (CLAUDE.md "Stack").
+      VIKUNJA_RATELIMIT_TOKENREFRESHLIMIT: '1000'
       VIKUNJA_DATABASE_TYPE: postgres
       VIKUNJA_DATABASE_HOST: db
       VIKUNJA_DATABASE_USER: vikunja

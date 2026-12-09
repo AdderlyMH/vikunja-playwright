@@ -2,7 +2,8 @@
 /**
  * Seed for the Playwright planner and generator agents (call their setup tools with
  * `project: "chromium"` and this file). It arranges data through the API as the UI owner and leaves
- * the page on the project's List view, already logged in through the owner's storage state.
+ * the page on the project's List view, already logged in as the owner (a fresh API login for this
+ * test's context, from the fixtures; no setup project).
  */
 import { buildProject, buildTask } from '../src/data/builders.ts';
 import { expect, test } from '../src/fixtures/index.ts';

@@ -2,7 +2,10 @@
  * The only place tests import `test` and `expect` from.
  *
  * Users are worker-scoped: each worker registers two unique users (A and B) once, with random
- * passwords. Tests stay independent by creating their own projects, tasks and labels.
+ * passwords, and, when a UI test needs them, the UI owner and member (in memory only, nothing on
+ * disk). Every browser context logged in as the owner or the member gets its own fresh API login
+ * (`uiAccounts`), so no single-use refresh cookie is ever shared (Known unknown 12, closed).
+ * Tests stay independent by creating their own projects, tasks and labels.
  * Never reset data here: workers share one Vikunja instance (see CLAUDE.md "Data reset rules").
  */
 import {
@@ -20,11 +23,11 @@ import type { RegisterInput } from '../api/clients/auth.ts';
 import type { User } from '../api/contracts.ts';
 import { buildUserCredentials, type UserCredentials } from '../data/builders.ts';
 import {
+  UI_ROLES,
   buildStorageState,
   expiredJwt,
-  readUiUsers,
-  storageStatePath,
   type StorageState,
+  type UiRole,
   type UiUser,
   type UiUsers,
 } from '../ui/auth-state.ts';
@@ -37,15 +40,41 @@ export interface AuthedUser {
   readonly api: ApiClient;
 }
 
+/** Options for a fresh UI login (`freshStorageState`, `uiAccounts.storageState`). */
+export interface FreshLoginOptions {
+  /**
+   * The JWT put into localStorage. 'expired': an unsigned token with a past `exp` (`expiredJwt`),
+   * next to the context's own valid refresh cookie, so the app must refresh to stay logged in.
+   */
+  readonly jwt?: 'valid' | 'expired';
+}
+
+/** The UI owner and member of this worker: registered on first use, in memory only. */
+export interface UiAccounts {
+  /** Registers the owner and the member on the first call (once per worker); later calls reuse them. */
+  users: () => Promise<UiUsers>;
+  /**
+   * A fresh API login (`long_token`) for `role`, as a storage state: a new JWT and this login's own
+   * refresh cookie. Call it once per browser context: the refresh cookie is single-use.
+   */
+  storageState: (role: UiRole, options?: FreshLoginOptions) => Promise<StorageState>;
+}
+
+/** Who `page` (the built-in `context`) is logged in as. Set per project in playwright.config.ts. */
+export type UiAuth = 'owner' | 'none';
+
+export interface UiAuthOptions {
+  /** 'owner' (projects `chromium`, `mocked`): every test's context gets a fresh owner login. */
+  uiAuth: UiAuth;
+}
+
 interface WorkerFixtures {
   userA: AuthedUser;
   userB: AuthedUser;
-  /** UI users from the setup project (`.auth/users.json`). Only available in the chromium project. */
+  /** Lazy per-worker UI users and fresh logins (see `UiAccounts`). */
+  uiAccounts: UiAccounts;
+  /** The UI owner and member of this worker (ids, usernames, in-memory passwords). */
   uiUsers: UiUsers;
-  /** API client logged in as the UI owner, the user in the chromium project's default storage state. */
-  ownerApi: ApiClient;
-  /** API client logged in as the UI member, the second user (for sharing). */
-  memberApi: ApiClient;
 }
 
 /** A browser session of a fresh user, in its own context (see the `isolatedSession` fixture). */
@@ -65,7 +94,20 @@ export interface IsolatedSessionOptions {
   readonly jwt: 'valid' | 'expired';
 }
 
-interface TestFixtures {
+interface TestFixtures extends UiAuthOptions {
+  /**
+   * A fresh login of this worker's UI owner or member as a storage state, for a context the test
+   * opens itself (`extraContext(await freshStorageState('owner', { jwt: 'expired' }))`).
+   */
+  freshStorageState: (role: UiRole, options?: FreshLoginOptions) => Promise<StorageState>;
+  /**
+   * API client logged in as this worker's UI owner, the user `page` is logged in as in the UI
+   * projects. A fresh login per test: an API JWT also lives only `service.jwtttlshort` (600 s), so a
+   * worker-scoped client failed with 401 once its worker had lived longer (seen with a 30 s JWT).
+   */
+  ownerApi: ApiClient;
+  /** API client logged in as this worker's UI member (for sharing). A fresh login per test. */
+  memberApi: ApiClient;
   /** Authenticated as user A. */
   api: ApiClient;
   /** Authenticated as user B, a different user, for permission tests. */
@@ -76,7 +118,7 @@ interface TestFixtures {
   clientFor: (token: string) => Promise<ApiClient>;
   /** POST /register without a token. */
   register: (body: RegisterInput) => Promise<ApiResponse<User>>;
-  /** A page logged in as the UI member, in its own browser context (closed after the test). */
+  /** A page logged in as the UI member (a fresh login), in its own browser context (closed after the test). */
   memberPage: Page;
   /**
    * Route helpers for `page` (src/ui/mocks.ts), for the mocked tests. Teardown removes every route,
@@ -85,14 +127,15 @@ interface TestFixtures {
   mocks: Mocks;
   /**
    * Opens another browser context with this project's settings (base URL, locale, time zone,
-   * service workers) and the owner's storage state unless another is given. Closed in teardown.
+   * service workers) and a fresh owner login unless another storage state is given. Closed in
+   * teardown.
    */
   extraContext: (storageState?: string | StorageState) => Promise<BrowserContext>;
   /**
    * Registers a fresh user, logs in through the API (`long_token`) and opens a page for them in its
-   * own context with the JWT chosen in `options` and the user's own refresh cookie. Never touches
-   * the shared owner storage state and its single-use refresh cookie (Known unknown 12). Closed in
-   * teardown, with its mocks disposed first.
+   * own context with the JWT chosen in `options` and the user's own refresh cookie. Use it when the
+   * test needs a user of its own (a clean sidebar, a session to break). Closed in teardown, with its
+   * mocks disposed first.
    */
   isolatedSession: (options: IsolatedSessionOptions) => Promise<IsolatedSession>;
   /**
@@ -129,7 +172,7 @@ async function provideUser(
   await authedContext.dispose();
 }
 
-/** Logs in fresh per worker, so the API client does not depend on the 600 s JWT in the storage state. */
+/** Logs in for one test's API calls (seeding); browser contexts get their own logins. */
 async function provideUiApi(
   request: APIRequest,
   user: UiUser,
@@ -148,7 +191,46 @@ async function provideUiApi(
   await authedContext.dispose();
 }
 
+async function registerUiUsers(request: APIRequest): Promise<UiUsers> {
+  const context = await newApiContext(request);
+  try {
+    const anon = createApiClient(context);
+    const users: Partial<Record<UiRole, UiUser>> = {};
+    for (const role of UI_ROLES) {
+      const credentials = buildUserCredentials();
+      const user = (await anon.auth.register(credentials)).data();
+      users[role] = { id: user.id, username: credentials.username, password: credentials.password };
+    }
+    return users as UiUsers;
+  } finally {
+    await context.dispose();
+  }
+}
+
+/** One API login (`long_token`) in its own request context, so its cookie jar holds only this login's cookie. */
+async function freshLogin(
+  request: APIRequest,
+  user: UiUser,
+  { jwt = 'valid' }: FreshLoginOptions = {},
+): Promise<StorageState> {
+  const context = await newApiContext(request);
+  try {
+    const { token } = (
+      await createApiClient(context).auth.login({
+        username: user.username,
+        password: user.password,
+        long_token: true,
+      })
+    ).data();
+    const { cookies } = await context.storageState();
+    return buildStorageState(env.baseUrl, jwt === 'expired' ? expiredJwt(user.id) : token, cookies);
+  } finally {
+    await context.dispose();
+  }
+}
+
 export const test = base.extend<TestFixtures, WorkerFixtures>({
+  uiAuth: ['none', { option: true }],
   userA: [
     async ({ playwright }, use) => {
       await provideUser(playwright.request, use);
@@ -161,29 +243,48 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     },
     { scope: 'worker' },
   ],
+  // Lazy: a worker registers the UI users only when a test needs them (never in api, perf, visual).
+  // Global setup has reset the data before any worker starts.
+  uiAccounts: [
+    async ({ playwright }, use) => {
+      let users: Promise<UiUsers> | undefined;
+      const accounts: UiAccounts = {
+        users: () => (users ??= registerUiUsers(playwright.request)),
+        storageState: async (role, options) =>
+          freshLogin(playwright.request, (await accounts.users())[role], options),
+      };
+      await use(accounts);
+    },
+    { scope: 'worker' },
+  ],
   uiUsers: [
-    // eslint-disable-next-line no-empty-pattern -- Playwright requires an object pattern here.
-    async ({}, use) => {
-      await use(readUiUsers());
+    async ({ uiAccounts }, use) => {
+      await use(await uiAccounts.users());
     },
     { scope: 'worker' },
   ],
-  ownerApi: [
-    async ({ playwright, uiUsers }, use) => {
-      await provideUiApi(playwright.request, uiUsers.owner, use);
-    },
-    { scope: 'worker' },
-  ],
-  memberApi: [
-    async ({ playwright, uiUsers }, use) => {
-      await provideUiApi(playwright.request, uiUsers.member, use);
-    },
-    { scope: 'worker' },
-  ],
-  memberPage: async ({ browser, baseURL }, use) => {
+  // The built-in context (and so `page`) of every test in a `uiAuth: 'owner'` project gets a fresh
+  // owner login. A storage state set with test.use (e.g. logged out) wins.
+  storageState: async ({ storageState, uiAuth, uiAccounts }, use) => {
+    await use(
+      uiAuth === 'owner' && storageState === undefined
+        ? await uiAccounts.storageState('owner')
+        : storageState,
+    );
+  },
+  freshStorageState: async ({ uiAccounts }, use) => {
+    await use((role, options) => uiAccounts.storageState(role, options));
+  },
+  ownerApi: async ({ playwright, uiUsers }, use) => {
+    await provideUiApi(playwright.request, uiUsers.owner, use);
+  },
+  memberApi: async ({ playwright, uiUsers }, use) => {
+    await provideUiApi(playwright.request, uiUsers.member, use);
+  },
+  memberPage: async ({ browser, baseURL, uiAccounts }, use) => {
     const context = await browser.newContext({
       ...(baseURL !== undefined && { baseURL }),
-      storageState: storageStatePath('member'),
+      storageState: await uiAccounts.storageState('member'),
     });
     await use(await context.newPage());
     await context.close();
@@ -196,16 +297,19 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       await mocks.dispose();
     }
   },
-  extraContext: async ({ browser, baseURL, locale, timezoneId, serviceWorkers }, use) => {
+  extraContext: async (
+    { browser, baseURL, locale, timezoneId, serviceWorkers, uiAccounts },
+    use,
+  ) => {
     const contexts: BrowserContext[] = [];
     try {
-      await use(async (storageState = storageStatePath('owner')) => {
+      await use(async (storageState) => {
         const context = await browser.newContext({
           ...(baseURL !== undefined && { baseURL }),
           ...(locale !== undefined && { locale }),
           ...(timezoneId !== undefined && { timezoneId }),
           serviceWorkers,
-          storageState,
+          storageState: storageState ?? (await uiAccounts.storageState('owner')),
         });
         contexts.push(context);
         return context;
