@@ -165,6 +165,8 @@ export const TASK_SAVED_TOAST = 'The task was saved successfully.';
 /** The inline indicator added to a section title after a description save, about 2 s (2026-12-07). */
 export const SAVED_INDICATOR = 'Saved!';
 
+/** `GET /api/v2/projects/{id}/views/{view}/tasks`: the tasks of a project view (List, Table, …). */
+export const VIEW_TASKS = /^\/api\/v2\/projects\/\d+\/views\/\d+\/tasks$/;
 /** `PATCH /api/v2/tasks/{id}`: every task edit in the 2.8.0 UI (checked 2026-12-06). */
 export const TASK_PATCH = /^\/api\/v2\/tasks\/\d+$/;
 /** `POST /api/v2/projects/{id}/tasks/bulk`: the List view's "Add a task…" (checked 2026-12-06). */

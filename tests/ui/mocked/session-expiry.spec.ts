@@ -50,7 +50,7 @@ test.describe('Session expiry', { tag: ['@ui', '@mocked'] }, () => {
     // 2. [UI] Open the project while the refresh is rejected (401, code 16002): the app goes to
     //    /login.
     const refresh = await session.mocks.failWith(API_ROUTES.tokenRefresh, REFRESH_REJECTED);
-    await tasksPage.goto(project.id);
+    await tasksPage.goto(project.id, { waitForList: false });
     await expect(session.page).toHaveURL(/\/login$/);
     await expect(login.heading).toBeVisible();
     // One or two refresh calls on load, as with a valid JWT (timing-dependent, 2026-12-07).

@@ -237,7 +237,7 @@ test.describe('Axe scans, logged in', { tag: ['@ui', '@a11y'] }, () => {
     // 2. [UI] Open the List view with its task request held before it reaches the backend (the
     //    one mock in this folder), and wait for the CSS spinner.
     const list = await mocks.hold(API_ROUTES.viewTasks);
-    await tasksPage.goto(projectId);
+    await tasksPage.goto(projectId, { waitForList: false });
     await list.arrived();
     await expect(tasksPage.loadingIndicator).toBeVisible();
 
