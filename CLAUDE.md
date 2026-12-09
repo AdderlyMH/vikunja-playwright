@@ -140,7 +140,12 @@ First run: copy `.env.example` to `.env` and fill all three secrets (`VIKUNJA_SE
     logged in; if it fails (e.g. a reused cookie), the app goes to `/login` (checked 2026-12-07 with
     a forced-expired JWT and a valid or a stale refresh cookie).
   - Other localStorage keys (`API_URL`, `serverClockOffset`, menu state) are UI preferences.
-- Projects: `setup` runs `tests/setup/auth.setup.ts` once per run, serially, after global setup. It
+- Projects: `setup` runs `tests/setup/auth.setup.ts` once per run, serially, after global setup
+  (also under `npm test -- --repeat-each=N`, as in the nightly run: Playwright repeats only
+  top-level projects, and `setup` is a dependency of `chromium` and `mocked`, so it runs once;
+  265 tests = 88 × 3 + 1). Running `--project=setup --repeat-each=N` (setup as a top-level project)
+  is **unsupported**: the repeats run concurrently and write the same `.auth/` files (observed
+  2026-12-08; the files still matched `users.json` in 5 of 5 runs, but only by timing). It
   registers an owner and a member through the API (random passwords from `buildUserCredentials()`),
   logs in with `long_token: true` in a fresh request context, puts the JWT and the refresh cookies
   into a browser context, loads `/` until the user menu shows, and saves `.auth/owner.json`,
@@ -473,10 +478,12 @@ detail, code?)`. Toasts: `Notifications.message(text)`, `Notifications.errors`. 
 - **Recorded, not asserted:** CLS on the login page (0 to 0.001, p95/median 1.7 at near zero),
   "first render" (navigation → first task) on every page, the number of responses matching the
   view's API path (`apiResponses`, expected 1), and the sanity test's value.
-- **Known anomaly:** one CI load recorded detail `apiToRender` = −12.4 ms (title shown before the
-  task response ended). Not explained: 110 local loads (idle and under k6 load) were all positive,
-  each with exactly one matching GET, and the page read the body 7-32 ms after `responseEnd`.
-  `apiResponses` in the CI artifact will show whether a second request is involved.
+- **Known anomaly (resolved):** on CI the detail page sometimes sends an identical second
+  `GET /api/v2/tasks/{id}?expand=…` (6 of 20 loads in two runs), never a write (the
+  `perf detail apiRequests` log, any method). Cause unknown; not reproduced locally (110 loads,
+  CPU throttled up to 6×). Timed from the last response, those loads gave a negative
+  `apiToRender`, so the metric uses the **first** matching response. `apiResponses` and the
+  request log are still recorded.
 - **Noise:** within a run p95/median was 1.0-1.7 (API) and 1.1-1.5 (browser timings). Between
   sessions on this laptop the same probe drifted 1.3-1.5× (login 106 → 146 ms an hour later, after
   the k6 runs), which is why the factor is 3. In-runner values in the verification runs were 1.3-1.6×
@@ -583,46 +590,144 @@ diffs cleanly. Our rules live here instead.
 
 ## CI
 
-`.github/workflows/ci.yml` (ubuntu, job `stack`, 15-minute timeout, one run per branch with
-`cancel-in-progress`, `permissions: contents: read`):
+`.github/workflows/ci.yml` (ubuntu; one run per ref, `cancel-in-progress` for pull requests only, so
+runs on `main` are never cancelled; `permissions: contents: read` at the top and on every job except
+`pages`, which adds `pages: write` and `id-token: write` for itself only).
+The PR pipeline is `lint` + `test` (sharded) → `report` and `stack`:
 
-1. `npm ci`.
-2. Chromium: `actions/cache` on `~/.cache/ms-playwright`, keyed by OS and the installed
-   `@playwright/test` version (so an upgrade fetches the matching browser), then
-   `npx playwright install --with-deps chromium` on every run (the apt packages are not cached; the
-   browser download is skipped on a cache hit).
-3. Lint, typecheck, format:check, check:tests.
-4. Generate secrets (`scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets).
-5. `docker compose up -d` (vikunja waits for the db healthcheck), then `node scripts/wait-for-vikunja.ts`.
-6. `npm test`: projects `api`, `setup`, `chromium` and `mocked`, in one run (one data reset, one
-   HTML report; `test:real`/`test:mocked` are for local use). Global setup resets the data once.
-7. On failure only: `docker compose logs --no-color --tail=200` (both services) in the job log.
-8. Unless the run was cancelled (so on success and on failure): uploads `playwright-report/` and
-   `test-results/` (traces, screenshots) as artifact `playwright-<run_id>-<attempt>`, kept 7 days.
-   `.auth/` is **never** uploaded: it holds the UI users' session cookies, JWTs and passwords. It
-   sits at the repo root, outside both paths, and the upload also lists `!**/.auth/**` as a
-   backstop. Traces themselves can record request headers (bearer JWTs) and login bodies of the
-   throwaway users; that is accepted because the stack and users exist only for that run.
+1. **`lint`** (10 min): `npm ci`, lint, typecheck, format:check, check:tests. No stack, no browser.
+2. **`test`** (20 min per shard, see "Known CI variance"): matrix `shard: [1, 2]` with `SHARD_TOTAL: 2`, `fail-fast: false`.
+   A job cannot reach another job's containers, so **each shard brings up its own stack** (secrets
+   from `scripts/ci-make-env.mjs`: random values, `::add-mask::`, no GitHub secrets;
+   `docker compose up -d`, then `node scripts/wait-for-vikunja.ts`), resets it in global setup, and
+   installs Chromium (`actions/cache` on `~/.cache/ms-playwright`, keyed by OS and the installed
+   `@playwright/test` version; `npx playwright install --with-deps chromium` on every run, the
+   browser download skipped on a cache hit). It runs
+   `npm test -- --shard=<n>/<N> --reporter=blob,list`: the same projects as `npm test` (`api`,
+   `setup`, `chromium`, `mocked`), and the command-line reporters replace the config's for that run
+   only, so `playwright.config.ts` is not forked and local `npm test` keeps `list`. `blob` writes
+   the shard's report for `report`; `list` prints each test in the shard's job log. On failure: the stack
+   logs (`docker compose logs --no-color --tail=200`). Always (`if: always()`, also on failure):
+   uploads `blob-report/` (one `report-…-<n>.zip`) as artifact `blob-report-<n>`, kept 1 day.
+   **`setup` runs in every shard** (Playwright runs a dependency in each shard that needs it, and
+   each shard needs its own `.auth/` for its own stack): the merged report lists 90 entries, the 89
+   tests plus `setup` once more.
+3. **`report`** (10 min, `needs: [test]`, `if: always()`): `npm ci` (the exact Playwright version),
+   downloads every `blob-report-*` into `all-blob-reports/`, runs
+   `npx playwright merge-reports --reporter=html,json,github all-blob-reports` (JSON to
+   `merged-report/results.json`; merge-reports reads only the blobs, not `playwright.config.ts`, so
+   no stack and no secrets), writes the job summary with `scripts/ci-report-summary.mjs` (counts,
+   failed and flaky test titles, errors outside tests), and always uploads `playwright-report/` (the
+   merged HTML report, with traces and screenshots) and `merged-report/` as artifact
+   `playwright-report-<run_id>-<attempt>`, kept 7 days.
+4. **`stack`** (the **required check** in the repo ruleset; keep the name): `needs: [lint, test]`,
+   `if: always()`, and fails unless both results are `success`. A failed, cancelled or skipped
+   `lint` or shard fails it; `if: always()` keeps it from being skipped (a skipped required check
+   would count as passed).
+
+**Report on GitHub Pages:** <!-- TODO: Pages URL, e.g. https://<owner>.github.io/<repo>/ -->
+(link added once Pages is enabled). Job `pages` (`needs: [report]`) runs only on a push to `main`
+when `report` succeeded (it succeeds whenever the merge does, so a main run with failed tests still
+publishes), never on pull requests: their reports stay artifacts. It downloads this run's
+`playwright-report-<run_id>-<attempt>`, fails if it contains a `.auth` directory or any `*.har`
+file, and publishes `playwright-report/` with `actions/upload-pages-artifact` and
+`actions/deploy-pages` (environment `github-pages`, concurrency group `pages`, never cancelled).
+What is published: the **latest main run's merged HTML report**, overwritten on each push to
+`main`. **To enable it** (the repo owner): Settings → Pages → Source: **GitHub Actions**. Until then
+the job fails at the deploy step. If the repository is private, check who can see Pages on your plan
+before enabling it: the report contains source snippets and traces.
+
+**What the published report contains (audit, 2026-12-08):** a local run with `--trace=on`, html +
+blob reporters (3 API files, 3 UI files plus a deliberately failing one, 3 mocked files; 87 zips
+extracted, 7 100 files searched, raw and base64): **no** `VIKUNJA_TESTING_TOKEN`,
+`VIKUNJA_SERVICE_SECRET` or `VIKUNJA_DB_PASSWORD` anywhere (traces, report HTML/JSON, blob events,
+attachments, stdout). The testing token is only sent by `resetData()` in global setup, which is not
+traced; the other two never leave the compose file. Found and accepted (throwaway CI users, their
+stack is gone after the run): the UI users' passwords (login bodies in trace actions and resources;
+the owner's in every UI trace, from the worker-scoped `ownerApi` login), `Authorization: Bearer`
+JWTs (trace network logs and action logs, about 880 hits), and `vikunja_refresh_token` cookies
+(trace network logs). Traces also embed the repo's source files. Rerun the audit before adding
+anything that sends a real secret from a test or fixture.
+
+**Sharding does not make this suite faster.** Measured on this laptop (2026-12-08, sequential
+shards against one local stack, two rounds): unsharded `npm test` 36.8 / 38.3 s; shard 1/2 10.9 /
+10.1 s, shard 2/2 32.8 / 35.4 s (sum 43.7 / 45.5 s). The split is uneven (shard 1 holds the fast API
+tests), so even in parallel the slowest shard takes about as long as the whole suite, and every shard
+pays its own `npm ci`, browser install and stack start on CI. Sharding exists to keep the pipeline
+scalable as the suite grows and to exercise report merging.
+
+**Known CI variance (seen once):** Chromium's `install --with-deps` step in one `test` shard took
+12 min 11 s, because `apt` fetched 35.1 MB at 48.7 kB/s from a slow Ubuntu mirror
+(`azure.archive.ubuntu.com`); the shard's tests took 59 s and the job 13 min 41 s. The `test` job
+limit is 20 minutes for that reason. If it recurs, move the browser jobs (`test`, `perf`) into the
+pinned Playwright container, as `visual` does, which removes apt from the job. The job summary shows
+no duration: the merged `stats.duration` spans from the first shard's start to the last shard's end,
+so that run reported 780 s for 59 s of tests.
+
+**Secrets in artifacts:** `.auth/` (the UI users' session cookies, JWTs and passwords) is **never**
+uploaded: it sits at the repo root, outside every uploaded path, and every upload lists
+`!**/.auth/**` as a backstop. HAR files stay in `.cache/har/` and are never attached. Traces (inside
+the blobs and the merged HTML report) can record request headers (bearer JWTs) and login bodies of
+the throwaway users; that is accepted because the stack and users exist only for that run.
+
+**Nightly strict run** (`.github/workflows/nightly.yml`, separate from `ci.yml`, so the required
+`stack` check is unaffected; not a required check). Triggers: `schedule` at 08:17 UTC daily
+(outside 06:00-09:00 Pacific, not on the hour) and `workflow_dispatch` with an optional `seed`
+input; nothing else. **A scheduled workflow only runs from the default branch**, so its first real
+run is a manual dispatch (Actions → Nightly (strict) → Run workflow) after the Phase 6 merge.
+
+- Jobs: `seed` (picks the shuffle seed: the `seed` input, else the run id; digits only), `test`
+  (2 shards, 25 minutes each: three repeats plus the apt variance above) and `report`, with the same
+  steps as `ci.yml` `test` and `report`. The steps are **duplicated on purpose** (a comment in the
+  file says so): a reusable workflow called from `ci.yml` would rename its jobs to
+  `<caller> / <job>`, and with them the required `stack` check. Change a step in both files.
+- Command per shard: `npm test -- --shard=<n>/2 --reporter=blob,list --retries=0 --repeat-each=3
+--shuffle=<seed> --trace=retain-on-failure`. No retries (overrides the config's 2 on CI), so a
+  test that fails once fails the run; there is no "flaky" state left for `failOnFlakyTests`. Every
+  test runs 3 times except `setup`, a dependency that Playwright does not repeat (once per shard,
+  see the UI test layer); so a shard has 133 tests (88 × 3 / 2 + 1). Global setup still resets
+  once per shard.
+- Traces: the config records them `on-first-retry`, which never happens with `--retries=0`, so the
+  command adds `--trace=retain-on-failure`: every test is traced, and the trace is kept for
+  **failed attempts only** (in the blob and the merged report); passing tests leave none.
+- **The seed:** Playwright accepts any string (`--shuffle [seed]`; it sorts test groups by SHA-1 of
+  seed + test id; without a value each shard draws its own random seed). Both shards get the same
+  seed from the `seed` job. It is printed in the `seed` job log, in each shard's step name and log
+  (`Shuffle seed: <n>`, and the list reporter's `…, shuffle seed <n>`), and in the `report` job
+  summary with the command to reproduce it. The merged report's metadata keeps only one shard's
+  seed, so it is not used. **The seed fixes the order tests are handed out, not the timing or
+  which worker gets which test.** A failing night is reproduced with the same seed and
+  `--repeat-each=3` (`--retries=0`, `--workers=2` as on CI, optionally the same `--shard`), but it
+  may not fail every time.
+- Artifacts: `blob-report-<n>` (1 day) and `nightly-report-<run_id>-<attempt>` (merged HTML report
+  and `merged-report/results.json`, 14 days). **Not published on Pages** (Pages shows the latest
+  `ci.yml` run on `main` only). Permissions `contents: read` on every job, same pinned SHAs, no
+  secrets (the same `scripts/ci-make-env.mjs` throwaway values).
+- **Notifications:** none beyond GitHub's own e-mail for a failed scheduled run (sent to the user
+  who last changed the cron schedule).
+- The UI storage state's JWT lasts 600 s (Known unknowns #12); a strict run stays far below that today: locally
+  shard 1/2 took 46 s and shard 2/2 174 s (133 tests each, all passed, 2026-12-08).
 
 Job `visual` (separate, not a required check, 15-minute timeout): `npm ci`, secrets, stack up and
-wait as in `stack` (its own stack and data reset), then `npm run test:visual` (the same
+wait as in `test` (its own stack and data reset), then `npm run test:visual` (the same
 `scripts/visual-docker.mjs` as locally, in the pinned Playwright image; no browser on the runner).
 On failure only: stack logs, and an upload of `playwright-report/visual/` and `test-results/visual/`
 (HTML report, expected/actual/diff PNGs) as artifact `visual-<run_id>-<attempt>`, kept 7 days. It
-writes no `.auth/` (no `setup` project); `!**/.auth/**` is listed as a backstop. The `stack` job
+writes no `.auth/` (no `setup` project); `!**/.auth/**` is listed as a backstop. The `test` job
 never runs the visual project (`npm test` lists its projects).
 
 Job `perf` (separate, not a required check, 20-minute timeout): `npm ci`, the same Chromium cache
-and install as `stack`, secrets, stack up and wait, then
+and install as `test`, secrets, stack up and wait, then
 `npm run test:perf -- --reporter=github,html,json` with `PLAYWRIGHT_JSON_OUTPUT_NAME=
 test-results/perf-results.json` (every test's samples, summaries and budgets in one file). Always
 (unless cancelled, so also on success) uploads `playwright-report/` and `test-results/` as artifact
 `perf-<run_id>-<attempt>`, kept 7 days, with `!**/.auth/**` as a backstop (no `setup` project, so
 no `.auth/`). The perf project has no retries, also on CI. k6 is not in CI.
 
-On CI, Playwright uses the `github` and `html` reporters, 2 workers (4 vCPUs shared with one Vikunja,
-one Postgres and Chromium), retries twice and sets `failOnFlakyTests`, so a test that only passes on
-retry fails the run. Traces are recorded `on-first-retry`, screenshots `only-on-failure`, no video.
+On CI (`CI=true`), the config uses the `github` and `html` reporters (the `test` shards replace them
+with `--reporter=blob,list`; `report` produces html, json and github from the blobs), 2 workers per shard
+(4 vCPUs shared with one Vikunja, one Postgres and Chromium), retries twice and sets
+`failOnFlakyTests`, so a test that only passes on retry fails its shard and therefore `stack`. Traces are recorded `on-first-retry`, screenshots `only-on-failure`, no video.
 Locally it uses `list` only, default workers and no retries.
 
 Actions are pinned by full commit SHA with the version in a comment. To update one, take the commit of

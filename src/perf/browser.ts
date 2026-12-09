@@ -3,7 +3,7 @@
  * PerformanceObserver for LCP and CLS, and a MutationObserver for "first render" of a known text.
  * No assertions and no CSS selectors: a render is detected by text, as in `untilShown()`.
  */
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Page, Request } from '@playwright/test';
 
 export interface LoadMetrics {
   /** Navigation start → DOMContentLoaded end, ms. */
@@ -21,9 +21,11 @@ export interface LoadMetrics {
   /** Navigation start → first node containing `renderText` added, ms. */
   readonly firstRender: number;
   /**
-   * Last response of the view's API request (`apiPath`) → first render, ms. NaN without one. One
-   * CI load gave −12.4 ms (detail); cause not established: 110 local loads were all positive with one
-   * matching request (CLAUDE.md "Performance tests"). `apiResponses` is recorded to tell.
+   * First response of the view's API request (`apiPath`) → first render, ms. NaN without one. The
+   * first, not the last: on CI the detail page sometimes sends an identical second GET after it has
+   * rendered from the first (cause unknown, never a write), and timing from that one went negative
+   * (CLAUDE.md "Performance tests"). `apiResponses` counts the matches; the detail test also logs
+   * each request (`logApiRequests`).
    */
   readonly apiToRender: number;
   /** How many resource entries matched `apiPath` (expected: 1). */
@@ -110,10 +112,38 @@ export async function readLoadMetrics(page: Page): Promise<LoadMetrics> {
       bytes: (nav?.encodedBodySize ?? 0) + resources.reduce((sum, r) => sum + r.encodedBodySize, 0),
       requests: resources.length + 1,
       firstRender: state.firstRender,
-      apiToRender: apiEnds.length === 0 ? Number.NaN : state.firstRender - Math.max(...apiEnds),
+      apiToRender: apiEnds.length === 0 ? Number.NaN : state.firstRender - Math.min(...apiEnds),
       apiResponses: apiEnds.length,
     };
   });
+}
+
+/**
+ * Logs every request of `page` whose pathname matches `pathPattern` (regex source), any method, as
+ * `<method> <path+query> <status|failed|pending> +<ms>` (ms from this call to the request). Resource
+ * Timing has no method, so this tells a re-fetch (GET) from a write on open. Call before `goto`.
+ */
+export function logApiRequests(page: Page, pathPattern: string): () => string[] {
+  const pattern = new RegExp(pathPattern);
+  const start = Date.now();
+  const entries: { request: Request; line: string; outcome: string }[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (!pattern.test(url.pathname)) return;
+    const line = `${request.method()} ${url.pathname}${url.search}`;
+    entries.push({ request, line, outcome: `pending +${String(Date.now() - start)}ms` });
+  });
+  const settle = (request: Request, status: string): void => {
+    const entry = entries.find((candidate) => candidate.request === request);
+    if (entry !== undefined) entry.outcome = entry.outcome.replace('pending', status);
+  };
+  page.on('response', (response) => {
+    settle(response.request(), String(response.status()));
+  });
+  page.on('requestfailed', (request) => {
+    settle(request, 'failed');
+  });
+  return () => entries.map((entry) => `${entry.line} ${entry.outcome}`);
 }
 
 /**

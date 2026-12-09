@@ -5,6 +5,7 @@ import { expect, test } from '../../src/fixtures/index.ts';
 import {
   armEnterToText,
   installLoadObservers,
+  logApiRequests,
   readLoadMetrics,
   type LoadMetrics,
   type LoadObserverOptions,
@@ -16,7 +17,12 @@ import {
   budgetFor,
   type BudgetSource,
 } from '../../src/perf/budgets.ts';
-import { expectWithinBudget, recordMetric, summarize } from '../../src/perf/index.ts';
+import {
+  expectWithinBudget,
+  recordMetric,
+  recordRequests,
+  summarize,
+} from '../../src/perf/index.ts';
 import { API_ROUTES, LoginPage, ProjectTasksPage, TaskDetail } from '../../src/ui/index.ts';
 import type { BrowserContext, Page } from '@playwright/test';
 
@@ -29,19 +35,26 @@ const TASK_PATH = String.raw`^/api/v2/tasks/\d+$`;
 
 type Metric = keyof LoadMetrics;
 
-/** Opens `LOADS` cold pages, each in its own context, and returns the metrics of each load. */
+/**
+ * Opens `LOADS` cold pages, each in its own context, and returns the metrics of each load. With
+ * `requests`, every request matching `requests.path` (any method) is logged per load into
+ * `requests.loads` (`logApiRequests`), read when the metrics are.
+ */
 async function coldLoads(
   newContext: () => Promise<BrowserContext>,
   observe: LoadObserverOptions,
   open: (page: Page) => Promise<void>,
+  requests?: { path: string; loads: string[][] },
 ): Promise<LoadMetrics[]> {
   const rows: LoadMetrics[] = [];
   for (let i = 0; i < LOADS; i++) {
     const context = await newContext();
     await installLoadObservers(context, observe);
     const page = await context.newPage();
+    const readRequests = requests === undefined ? null : logApiRequests(page, requests.path);
     await open(page);
     rows.push(await readLoadMetrics(page));
+    if (readRequests !== null) requests?.loads.push(readRequests());
     await context.close();
   }
   return rows;
@@ -156,6 +169,9 @@ test.describe('Browser load budgets', () => {
     ).data();
     // First render = the task title (h1), as measured for the budget. The description appears
     // about 200 ms later: its editor chunk (TipTap, 108 KB) loads only after the task response.
+    // Each load's requests to the task (any method) are recorded: on CI some loads send an
+    // identical second GET, cause unknown (CLAUDE.md "Performance tests", known anomaly).
+    const requests = { path: TASK_PATH, loads: [] as string[][] };
     const rows = await coldLoads(
       () => coldContext(token),
       { renderText: task.title, apiPath: TASK_PATH },
@@ -164,7 +180,9 @@ test.describe('Browser load budgets', () => {
         await detail.goto(task.id);
         await expect(detail.description).toHaveText('Bring the slides.');
       },
+      requests,
     );
+    await recordRequests('detail apiRequests', requests.loads);
     await check('detail', rows, PAGE_SOURCES.detail, ['firstRender', 'apiResponses']);
   });
 
