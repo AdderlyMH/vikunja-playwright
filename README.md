@@ -41,8 +41,8 @@ with Playwright and TypeScript as a QA portfolio project.
 
 ## Results I got
 
-- **Latest run:** the CI run on `main` for commit `bc26e3e` (2026-12-13, UTC) checked all 90 tests: 90 as expected,
-  0 unexpected, 0 flaky ([live report](https://adderlymh.github.io/vikunja-playwright/)).
+- **Latest run:** the [live report](https://adderlymh.github.io/vikunja-playwright/) always shows
+  the latest CI run on `main`. When I last checked: 90 as expected, 0 unexpected, 0 flaky.
 - **Findings:** a finding is a place where the app does something different from its
   documentation, or a problem for users, written down with its impact and a small script that
   shows it again. There are 33: 0 high, 12 medium, 18 low, 3 info
