@@ -698,8 +698,10 @@ run is a manual dispatch (Actions → Nightly (strict) → Run workflow) after t
   test that fails once fails the run; there is no "flaky" state left for `failOnFlakyTests`. Every
   test runs 3 times (no `setup` project), so 270 runs in all (90 tests; with 89 it was 267: 134 in
   shard 1/2 and 133 in shard 2/2, 2026-12-09). Global setup still resets once per shard.
-- Traces: the config records them `on-first-retry`, which never happens with `--retries=0`, so the
-  command adds `--trace=retain-on-failure`: every test is traced, and the trace is kept for
+- Traces: the config's mode is `retain-on-first-failure` (the first attempt is traced and kept only
+  if it fails; retries are not traced). With `--retries=0` every attempt is a first attempt, so that
+  alone would trace every run; the command still passes `--trace=retain-on-failure` explicitly, so
+  the nightly does not depend on the config's mode: every test is traced, and the trace is kept for
   **failed attempts only** (in the blob and the merged report); passing tests leave none.
 - **The seed:** Playwright accepts any string (`--shuffle [seed]`; it sorts test groups by SHA-1 of
   seed + test id; without a value each shard draws its own random seed). Both shards get the same
@@ -740,7 +742,8 @@ test-results/perf-results.json` (every test's samples, summaries and budgets in 
 On CI (`CI=true`), the config uses the `github` and `html` reporters (the `test` shards replace them
 with `--reporter=blob,list`; `report` produces html, json and github from the blobs), 2 workers per shard
 (4 vCPUs shared with one Vikunja, one Postgres and Chromium), retries twice and sets
-`failOnFlakyTests`, so a test that only passes on retry fails its shard and therefore `stack`. Traces are recorded `on-first-retry`, screenshots `only-on-failure`, no video.
+`failOnFlakyTests`, so a test that only passes on retry fails its shard and therefore `stack`. Traces are `retain-on-first-failure` (the first attempt is traced and kept only if it fails;
+retries are not traced), screenshots `only-on-failure`, no video.
 Locally it uses `list` only, default workers and no retries.
 
 Actions are pinned by full commit SHA with the version in a comment. To update one, take the commit of
