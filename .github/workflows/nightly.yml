@@ -102,8 +102,9 @@ jobs:
       # --retries=0 overrides the config's 2 retries on CI (failOnFlakyTests then has nothing to act
       # on: any failure fails). The list reporter also prints the seed in its first line ("…, shuffle
       # seed <n>"). There is no setup project: every test runs 3 times. The config traces
-      # `on-first-retry`, which never happens without retries, so --trace=retain-on-failure keeps a
-      # trace for each failed attempt.
+      # `retain-on-first-failure` (first attempt traced, kept only if it fails; retries not traced);
+      # without retries every attempt is a first attempt, but --trace=retain-on-failure is passed
+      # explicitly so this run does not depend on the config's mode: a trace for each failed attempt.
       - name: Strict tests, shard ${{ matrix.shard }}/${{ env.SHARD_TOTAL }}, seed ${{ env.SHUFFLE_SEED }}
         run: |
           echo "Shuffle seed: $SHUFFLE_SEED"

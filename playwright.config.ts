@@ -35,7 +35,8 @@ export default defineConfig<UiAuthOptions>({
   // A spread, not `workers: undefined`, which exactOptionalPropertyTypes rejects.
   ...(env.isCI ? { workers: 2 } : {}),
   retries: env.isCI ? 2 : 0,
-  // On CI a test that only passes on retry fails the run; its first-retry trace is in the artifact.
+  // On CI a test that only passes on retry fails the run; the failed first attempt's trace is kept
+  // in the artifact (trace: 'retain-on-first-failure'; retries are not traced).
   failOnFlakyTests: env.isCI,
   reporter: env.visualInDocker
     ? [env.isCI ? ['github'] : ['list'], ['html', { open: 'never', outputFolder: VISUAL_REPORT }]]
@@ -45,7 +46,7 @@ export default defineConfig<UiAuthOptions>({
   globalSetup: './src/setup/global-setup.ts',
   use: {
     baseURL: env.baseUrl,
-    trace: 'on-first-retry',
+    trace: 'retain-on-first-failure',
     screenshot: 'only-on-failure',
   },
   projects: [
